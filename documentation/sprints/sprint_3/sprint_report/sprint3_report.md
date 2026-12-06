@@ -1,7 +1,5 @@
 # Sprint 3 Report (November 9, 2026 to December 6, 2026)
 
-## YouTube link of Sprint 3 Video
-Sprint 3 demo video is not yet available.
 
 ## What's New (User Facing)
 - The Spring 2026 versions of Modules 1 and 2 are now part of the repository, with full acquisition folder paths in window titles, persistent chart color and width settings, and safer shutdown while plotting.
@@ -17,7 +15,6 @@ The repository gained formatting, linting, and test checks for the legacy applic
 ## Unfinished Work
 - Ambit integration into Module 2 is still in progress; hardware validation and completion remain open.
 - The legacy application still has open data-capture, calibration, and cross-platform autosave issues, and ongoing maintenance remains necessary.
-- The Rust + Tauri learning demo is unfinished. Follow-up testing and acceptance planning, including client testing/demo coordination, remain next steps.
 
 ## Completed Issues/User Stories
 Here are links to the issues that we completed in this sprint:
