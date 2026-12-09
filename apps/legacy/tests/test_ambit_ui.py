@@ -2,6 +2,7 @@
 
 import json
 import os
+import statistics
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -297,3 +298,140 @@ def test_ambit_device_error_is_shown_and_cleaned_up(app, bench, no_popups):
     assert no_popups and "sensor returned too little data" in no_popups[0]
     assert sim.metadata()["end_reason"] == "sensor_short_read"
     assert sim.pulser_accepted()[-1] == "LED_OFF,0,"
+
+
+def measure_offset(sim, blank_ready=True):
+    with patch.object(ambit_ui.AmbitDialog, "ask_for_blank", return_value=blank_ready):
+        sim.dialog.measure_offset_button.click()
+
+
+def offset_files(tmp_path):
+    return sorted(tmp_path.glob("ambit_offset_*.csv"))
+
+
+def test_q36_measure_offset_fills_the_field(app, bench, tmp_path, no_popups):
+    sim = bench()
+    sim.ambit.sample = "blank"
+    sim.dialog.show()
+    measure_offset(sim)
+    assert sim.dialog.is_running()
+    assert not sim.dialog.start_button.isEnabled()
+    assert "Measuring the offset on COM4" in sim.dialog.status.text()
+    wait_until(app, lambda: not sim.dialog.is_running(), 20)
+
+    printed = sim.ambit.signals
+    assert len(printed) == 50
+    assert sim.dialog.offset.text() == f"{statistics.fmean(printed):.2f}"
+    assert sim.dialog.status.text().startswith(
+        f"Offset {sim.dialog.offset.text()} from 50 readings"
+    )
+    assert not no_popups
+    [path] = offset_files(tmp_path)
+    with open(f"{path}.metadata.json", encoding="utf-8") as file:
+        assert json.load(file)["offset_result"]["readings"] == 50
+    assert sim.pulser_accepted() == [], "the offset run leaves the pulser alone"
+
+
+@pytest.mark.parametrize("case", ["cancel", "no_port"])
+def test_q37_measure_offset_opens_nothing_without_a_go_ahead(
+    bench, tmp_path, no_popups, case
+):
+    sim = bench()
+    sim.dialog.offset.setText("812")
+    if case == "no_port":
+        sim.dialog.ports.clear()
+        sim.dialog.ports.setEditText("")
+    with patch.object(ambit_ui.AmbitDialog, "ask_for_blank", return_value=False) as ask:
+        sim.dialog.measure_offset_button.click()
+    assert not sim.dialog.is_running()
+    assert sim.ports.handles == [] and offset_files(tmp_path) == []
+    assert sim.dialog.offset.text() == "812"
+    if case == "no_port":
+        assert not ask.called and no_popups == ["Select the Ambit port first."]
+    else:
+        assert ask.called and not no_popups
+
+
+def test_q38_failed_measurement_keeps_the_field(app, bench, no_popups):
+    sim = bench(ambit_faults=AmbitFaults(short_read_at=10))
+    sim.ambit.sample = "blank"
+    sim.dialog.show()
+    sim.dialog.offset.setText("812")
+    measure_offset(sim)
+    wait_until(app, lambda: not sim.dialog.is_running(), 20)
+    assert sim.dialog.offset.text() == "812"
+    assert no_popups and no_popups[0].startswith("No offset measured.")
+    assert "Ambit" in no_popups[0]
+
+
+def test_q40_runs_record_where_their_offset_came_from(app, bench, tmp_path):
+    sim = bench()
+    sim.ambit.sample = "blank"
+    measure_offset(sim)
+    wait_until(app, lambda: not sim.dialog.is_running(), 20)
+    measured = sim.dialog.offset.text()
+    [offset_csv] = offset_files(tmp_path)
+
+    sim.dialog.set_protocol([["M", 2, 0.1, 0]], "test protocol")
+    with patch.object(
+        QtWidgets.QFileDialog, "getSaveFileName", return_value=(sim.csv, "")
+    ):
+        sim.dialog.start()
+    wait_until(app, lambda: not sim.dialog.is_running(), 20)
+    metadata = sim.metadata()
+    assert metadata["offset"] == float(measured)
+    assert metadata["offset_source"]["type"] == "measured"
+    assert metadata["offset_source"]["csv"] == str(offset_csv)
+    assert metadata["offset_source"]["readings"] == 50
+
+    QtTest.QTest.keyClick(sim.dialog.offset, QtCore.Qt.Key_Backspace)
+    QtTest.QTest.keyClicks(sim.dialog.offset, "0")
+    with patch.object(
+        QtWidgets.QFileDialog, "getSaveFileName", return_value=(sim.csv, "")
+    ):
+        sim.dialog.start()
+    wait_until(app, lambda: not sim.dialog.is_running(), 20)
+    assert sim.metadata()["offset_source"] == {"type": "entered"}
+
+
+def test_q41_closing_during_the_offset_measurement(app, bench, tmp_path):
+    sim = bench()
+    sim.ambit.sample = "blank"
+    sim.dialog.show()
+    sim.dialog.offset.setText("812")
+    measure_offset(sim)
+    wait_until(app, lambda: len(sim.dialog.x_values) >= 3, 15)
+
+    started = time.monotonic()
+    with patch.object(ambit_ui.AmbitDialog, "ask_stop", return_value=True):
+        sim.dialog.close()
+    assert time.monotonic() - started < 5
+    assert not sim.dialog.isVisible() and not sim.dialog.is_running()
+    assert sim.dialog.offset.text() == "812"
+    [path] = offset_files(tmp_path)
+    with open(f"{path}.metadata.json", encoding="utf-8") as file:
+        assert json.load(file)["status"] == "stopped_by_user"
+    assert sim.ambit_sent().endswith(b"A\x00E") and sim.ambit.state != "run"
+
+
+def test_baseline_csv_offset_is_recorded_as_its_source(app, bench, tmp_path):
+    sim = bench()
+    baseline = tmp_path / "baseline.csv"
+    baseline.write_text("S,flags\n810,\n,missed\n820,\n", encoding="utf-8")
+    with (
+        patch.object(
+            QtWidgets.QFileDialog,
+            "getOpenFileName",
+            return_value=(str(baseline), ""),
+        ),
+        patch.object(
+            QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.Yes
+        ),
+    ):
+        sim.dialog.baseline_button.click()
+    assert sim.dialog.offset.text() == "815.0"
+    assert sim.dialog.offset_source == {
+        "type": "baseline_csv",
+        "csv": str(baseline),
+        "readings": 2,
+    }

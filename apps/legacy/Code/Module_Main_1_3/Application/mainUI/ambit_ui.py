@@ -13,6 +13,7 @@ from Code.Module_Main_1_3.Application.mainUI.ambit_controller import (
     baseline_mean,
     describe_protocol,
     load_protocol,
+    measure_offset,
     run_protocol,
 )
 from Code.Module_Main_1_3.Application.mainUI.ambit_session import (
@@ -80,10 +81,12 @@ class AmbitWorker(QtCore.QObject):
         plot_on_p=False,
         open_port=None,
         clock=None,
+        offset_source=None,
     ):
         super().__init__()
         self.port = port
         self.protocol = protocol
+        self.offset_source = offset_source
         self.offset = offset
         self.output_path = output_path
         self.pulser_port = pulser_port
@@ -109,6 +112,7 @@ class AmbitWorker(QtCore.QObject):
                 self.plot_step.emit if self.plot_on_p else None,
                 clock=self.clock,
                 open_port=self.open_port,
+                offset_source=self.offset_source,
             )
             if outcome.is_error:
                 print(f"Ambit: {outcome.message}", file=sys.stderr)
@@ -116,6 +120,40 @@ class AmbitWorker(QtCore.QObject):
         except Exception as exc:  # noqa: BLE001 - reported to the user instead of killing the thread
             print(f"Ambit error: {exc}", file=sys.stderr)
             self.result.emit(f"Ambit error: {exc}", True)
+        finally:
+            self.finished.emit()
+
+
+class OffsetWorker(QtCore.QObject):
+    measurement = QtCore.pyqtSignal(float, float)
+    # The offset text for the field and its `offset_source`; only on success.
+    measured = QtCore.pyqtSignal(str, dict)
+    result = QtCore.pyqtSignal(str, bool)
+    finished = QtCore.pyqtSignal()
+
+    def __init__(self, port, output_path, open_port=None, clock=None):
+        super().__init__()
+        self.port = port
+        self.output_path = output_path
+        self.open_port = open_port
+        self.clock = clock
+        self.stopped = threading.Event()
+
+    def run(self):
+        try:
+            outcome = measure_offset(
+                self.port,
+                self.output_path,
+                self.stopped,
+                self.measurement.emit,
+                clock=self.clock,
+                open_port=self.open_port,
+            )
+            if outcome.offset is not None:
+                self.measured.emit(f"{outcome.offset:.2f}", outcome.source)
+            self.result.emit(outcome.message, outcome.is_error)
+        except Exception as exc:  # noqa: BLE001 - reported to the user instead of killing the thread
+            self.result.emit(f"Offset measurement error: {exc}", True)
         finally:
             self.finished.emit()
 
@@ -177,13 +215,13 @@ class AmbitDialog(QtWidgets.QDialog):
         self.thread = None
         self.output_path = None
         self.remembered_serials = {}  # role -> USB serial number of the last port used
+        self.offset_source = {"type": "entered"}  # recorded in the next run's metadata
         self.x_values = []
         self.y_values = []
         self.raw_x_values = []
         self.raw_y_values = []
 
         # The port is editable for cases where USB identification is unavailable.
-        # Offset is supplied by the user; the application does not measure it.
         self.ports = QtWidgets.QComboBox()
         self.ports.setEditable(True)
         self.pulser_ports = QtWidgets.QComboBox()
@@ -197,6 +235,11 @@ class AmbitDialog(QtWidgets.QDialog):
         self.load_button = QtWidgets.QPushButton("Load protocol")
         self.offset = QtWidgets.QLineEdit()
         self.offset.setPlaceholderText("Required baseline offset")
+        self.measure_offset_button = QtWidgets.QPushButton("Measure offset")
+        self.measure_offset_button.setToolTip(
+            "Takes 50 readings of a blank (no chlorophyll) with the Ambit light off "
+            "and fills in their mean S."
+        )
         self.baseline_button = QtWidgets.QPushButton(
             "Calculate offset from baseline CSV"
         )
@@ -246,7 +289,10 @@ class AmbitDialog(QtWidgets.QDialog):
         form.addRow("External pulser port", pulser_row)
         form.addRow("Protocol", self.protocol_label)
         form.addRow("", self.load_button)
-        form.addRow("Signal offset", self.offset)
+        offset_row = QtWidgets.QHBoxLayout()
+        offset_row.addWidget(self.offset, 1)
+        offset_row.addWidget(self.measure_offset_button)
+        form.addRow("Signal offset", offset_row)
         form.addRow("", self.baseline_button)
         form.addRow("", self.notebook_export)
         form.addRow("", self.plot_on_p)
@@ -265,6 +311,8 @@ class AmbitDialog(QtWidgets.QDialog):
         self.light_test_button.clicked.connect(self.test_lights)
         self.load_button.clicked.connect(self.load)
         self.baseline_button.clicked.connect(self.calculate_baseline)
+        self.measure_offset_button.clicked.connect(self.measure_offset)
+        self.offset.textEdited.connect(self._offset_typed)
         self.show_uncorrected.toggled.connect(self.raw_curve.setVisible)
         self.start_button.clicked.connect(self.start)
         self.stop_button.clicked.connect(self.stop)
@@ -279,6 +327,7 @@ class AmbitDialog(QtWidgets.QDialog):
             self.light_test_button,
             self.load_button,
             self.offset,
+            self.measure_offset_button,
             self.baseline_button,
             self.notebook_export,
             self.plot_on_p,
@@ -365,6 +414,52 @@ class AmbitDialog(QtWidgets.QDialog):
         )
         if answer == QtWidgets.QMessageBox.Yes:
             self.offset.setText(repr(mean))
+            self.offset_source = {
+                "type": "baseline_csv",
+                "csv": path,
+                "readings": count,
+            }
+
+    def _offset_typed(self, _text):
+        self.offset_source = {"type": "entered"}
+
+    def ask_for_blank(self):
+        answer = QtWidgets.QMessageBox.question(
+            self,
+            "Measure offset",
+            "Put the blank (no chlorophyll) in front of the Ambit, then click OK.\n\n"
+            "The Ambit takes 50 readings over about 5 s with its light off.",
+            QtWidgets.QMessageBox.Ok | QtWidgets.QMessageBox.Cancel,
+            QtWidgets.QMessageBox.Ok,
+        )
+        return answer == QtWidgets.QMessageBox.Ok
+
+    def measure_offset(self):
+        if self.thread is not None:
+            return
+        port = selected_port(self.ports)
+        if not port:
+            QtWidgets.QMessageBox.warning(self, "Ambit", "Select the Ambit port first.")
+            return
+        if not self.ask_for_blank():
+            return
+        self._remember("ambit", port)
+        path = os.path.join(
+            self._default_folder(), f"ambit_offset_{datetime.now():%Y%m%d-%H%M%S}.csv"
+        )
+        self._clear_plot()
+        worker = OffsetWorker(port, path, self.open_port, self.clock)
+        worker.measurement.connect(self.add_measurement)
+        worker.measured.connect(self._apply_measured_offset)
+        worker.result.connect(self.show_result)
+        self._run_in_thread(worker)
+        self.status.setText(
+            f"Measuring the offset on {port} (50 readings, about 5 s)..."
+        )
+
+    def _apply_measured_offset(self, text, source):
+        self.offset.setText(text)
+        self.offset_source = source
 
     def _default_folder(self):
         if self.output_path:
@@ -428,12 +523,7 @@ class AmbitDialog(QtWidgets.QDialog):
         if pulser_port:
             self._remember("pulser", pulser_port)
         self.output_path = path
-        self.x_values.clear()
-        self.y_values.clear()
-        self.raw_x_values.clear()
-        self.raw_y_values.clear()
-        self.curve.setData([], [])
-        self.raw_curve.setData([], [])
+        self._clear_plot()
         worker = AmbitWorker(
             port,
             self.protocol,
@@ -444,6 +534,7 @@ class AmbitDialog(QtWidgets.QDialog):
             self.plot_on_p.isChecked(),
             open_port=self.open_port,
             clock=self.clock,
+            offset_source=self.offset_source,
         )
         worker.measurement.connect(self.add_measurement)
         worker.uncorrected.connect(self.add_uncorrected)
@@ -451,6 +542,14 @@ class AmbitDialog(QtWidgets.QDialog):
         worker.result.connect(self.show_result)
         self._run_in_thread(worker)
         self.status.setText("Connecting and running protocol...")
+
+    def _clear_plot(self):
+        self.x_values.clear()
+        self.y_values.clear()
+        self.raw_x_values.clear()
+        self.raw_y_values.clear()
+        self.curve.setData([], [])
+        self.raw_curve.setData([], [])
 
     def _run_in_thread(self, worker):
         # The thread has no Qt parent: it is owned by this dialog, or by
