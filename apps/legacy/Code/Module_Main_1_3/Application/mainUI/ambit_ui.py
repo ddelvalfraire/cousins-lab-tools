@@ -1,20 +1,65 @@
-import os
-import math
 import csv
+import math
+import os
 import sys
 import threading
+from datetime import datetime
 
 import pyqtgraph as pg
 import serial.tools.list_ports
 from PyQt5 import QtCore, QtWidgets
 
 from Code.Module_Main_1_3.Application.mainUI.ambit_controller import (
-    AmbitStopped, baseline_mean, describe_protocol, load_protocol, run_protocol,
+    baseline_mean,
+    describe_protocol,
+    load_protocol,
+    run_protocol,
+)
+from Code.Module_Main_1_3.Application.mainUI.ambit_session import (
+    MonotonicClock,
+    Transcript,
+    open_serial,
+    run_light_test,
 )
 
+AMBIT_USB_ID = (0x1A86, 0x55D4)  # CH9102F on the Ambit
+PULSER_USB_ID = (0x303A, 0x1001)  # ESP32-S3 native USB on the LED pulser
+CLOSE_LIMIT_MS = 5000
 
-# QObject moved to a QThread so serial reads and protocol waits do not block
-# the main window. Signals carry measurements and results back to the UI thread.
+# A worker whose thread outlived the close limit stays referenced here until
+# it finishes, so Qt never destroys a running thread.
+_unfinished = []
+
+
+def port_role(info):
+    ids = (getattr(info, "vid", None), getattr(info, "pid", None))
+    return {AMBIT_USB_ID: "ambit", PULSER_USB_ID: "pulser"}.get(ids)
+
+
+def port_label(info):
+    serial_number = getattr(info, "serial_number", None)
+    role = port_role(info)
+    if role is not None:
+        name = "Ambit" if role == "ambit" else "LED pulser"
+        if serial_number:
+            name += f" (SER {serial_number})"
+        return f"{name} - {info.device}"
+    description = getattr(info, "description", "") or ""
+    if not description or description == "n/a":
+        return info.device
+    return (
+        description if info.device in description else f"{description} - {info.device}"
+    )
+
+
+def selected_port(combo):
+    # Items carry the device path in their data; text the user typed is a path.
+    index = combo.currentIndex()
+    if index >= 0 and combo.itemText(index) == combo.currentText():
+        return combo.itemData(index) or combo.itemText(index)
+    return combo.currentText().strip()
+
+
 class AmbitWorker(QtCore.QObject):
     # measurement: Ambit time in seconds and fluorescence.
     # result: status text and whether it represents an error.
@@ -24,8 +69,18 @@ class AmbitWorker(QtCore.QObject):
     result = QtCore.pyqtSignal(str, bool)
     finished = QtCore.pyqtSignal()
 
-    def __init__(self, port, protocol, offset, output_path, pulser_port=None,
-                 notebook_export=False, plot_on_p=False):
+    def __init__(
+        self,
+        port,
+        protocol,
+        offset,
+        output_path,
+        pulser_port=None,
+        notebook_export=False,
+        plot_on_p=False,
+        open_port=None,
+        clock=None,
+    ):
         super().__init__()
         self.port = port
         self.protocol = protocol
@@ -34,47 +89,94 @@ class AmbitWorker(QtCore.QObject):
         self.pulser_port = pulser_port
         self.notebook_export = notebook_export
         self.plot_on_p = plot_on_p
-        # The controller checks this event during reads, waits, and sampling.
+        self.open_port = open_port
+        self.clock = clock
+        # The one cancellation event: every serial read and wait checks it.
         self.stopped = threading.Event()
 
     def run(self):
-        # Convert normal completion, user cancellation, and failures into UI
-        # status signals. Always signal finished so the thread can quit.
         try:
-            run_protocol(self.port, self.protocol, self.offset, self.output_path,
-                         self.stopped, self.measurement.emit, self.pulser_port,
-                         self.uncorrected.emit, self.notebook_export,
-                         self.plot_step.emit if self.plot_on_p else None)
-        except AmbitStopped:
-            message = "Stopped. Measurements saved to " + self.output_path
-            if self.notebook_export:
-                message += "\nNotebook CSV: " + self.output_path + ".notebook.csv"
-            self.result.emit(message, False)
-        except Exception as exc:
+            outcome = run_protocol(
+                self.port,
+                self.protocol,
+                self.offset,
+                self.output_path,
+                self.stopped,
+                self.measurement.emit,
+                self.pulser_port,
+                self.uncorrected.emit,
+                self.notebook_export,
+                self.plot_step.emit if self.plot_on_p else None,
+                clock=self.clock,
+                open_port=self.open_port,
+            )
+            if outcome.is_error:
+                print(f"Ambit: {outcome.message}", file=sys.stderr)
+            self.result.emit(outcome.message, outcome.is_error)
+        except Exception as exc:  # noqa: BLE001 - reported to the user instead of killing the thread
             print(f"Ambit error: {exc}", file=sys.stderr)
             self.result.emit(f"Ambit error: {exc}", True)
-        else:
-            message = "Completed. Measurements saved to " + self.output_path
-            if self.notebook_export:
-                message += "\nNotebook CSV: " + self.output_path + ".notebook.csv"
-            self.result.emit(message, False)
         finally:
+            self.finished.emit()
+
+
+class LightTestWorker(QtCore.QObject):
+    line = QtCore.pyqtSignal(str)
+    result = QtCore.pyqtSignal(str, bool)
+    finished = QtCore.pyqtSignal()
+
+    def __init__(self, pulser_port, transcript_path, open_port=None, clock=None):
+        super().__init__()
+        self.pulser_port = pulser_port
+        self.transcript_path = transcript_path
+        self.open_port = open_port or open_serial
+        self.clock = clock or MonotonicClock()
+        self.stopped = threading.Event()
+
+    def run(self):
+        transcript = None
+        try:
+            transcript = Transcript(self.transcript_path, self.clock)
+            ok = run_light_test(
+                self.open_port,
+                self.pulser_port,
+                self.clock,
+                transcript,
+                self.stopped,
+                self.line.emit,
+            )
+            message = (
+                "The pulser confirmed every command. Check that red and blue lit up "
+                "and went dark."
+                if ok
+                else "The light test did not complete."
+            )
+            self.result.emit(f"{message} Transcript: {self.transcript_path}", not ok)
+        except Exception as exc:  # noqa: BLE001 - reported to the user instead of killing the thread
+            self.result.emit(f"Light test error: {exc}", True)
+        finally:
+            if transcript is not None:
+                transcript.close()
             self.finished.emit()
 
 
 # Separate acquisition window: it configures the controller and plots Ambit
 # data without replacing the mass-spectrometer plots or calculations.
 class AmbitDialog(QtWidgets.QDialog):
-    def __init__(self, parent):
+    # `open_port`, `clock` and `comports` default to the real hardware; the
+    # simulator passes its own for tests and demos.
+    def __init__(self, parent, open_port=None, clock=None, comports=None):
         super().__init__(parent)
         self.setWindowTitle("Ambit acquisition")
-        self.resize(800, 600)
-        # Keep the active worker and thread alive until the run has finished.
-        # Plot arrays are local to this dialog and reset for each new run.
+        self.resize(800, 640)
+        self.open_port = open_port
+        self.clock = clock
+        self.comports = comports or serial.tools.list_ports.comports
         self.protocol = None
         self.worker = None
         self.thread = None
         self.output_path = None
+        self.remembered_serials = {}  # role -> USB serial number of the last port used
         self.x_values = []
         self.y_values = []
         self.raw_x_values = []
@@ -87,15 +189,27 @@ class AmbitDialog(QtWidgets.QDialog):
         self.pulser_ports = QtWidgets.QComboBox()
         self.pulser_ports.setEditable(True)
         self.refresh_button = QtWidgets.QPushButton("Refresh ports")
+        self.light_test_button = QtWidgets.QPushButton("Test external lights")
+        self.light_test_button.setToolTip(
+            "Turns red, then blue, on at a low level for 1 s each and shows what the pulser answers."
+        )
         self.protocol_label = QtWidgets.QLabel("No protocol selected")
         self.load_button = QtWidgets.QPushButton("Load protocol")
         self.offset = QtWidgets.QLineEdit()
         self.offset.setPlaceholderText("Required baseline offset")
-        self.baseline_button = QtWidgets.QPushButton("Calculate offset from baseline CSV")
+        self.baseline_button = QtWidgets.QPushButton(
+            "Calculate offset from baseline CSV"
+        )
         self.protocol_preview = QtWidgets.QPlainTextEdit()
         self.protocol_preview.setReadOnly(True)
         self.protocol_preview.setMaximumHeight(150)
-        self.protocol_preview.setPlaceholderText("Load a protocol to preview its steps and duration.")
+        self.protocol_preview.setPlaceholderText(
+            "Load a protocol to preview its steps and duration."
+        )
+        self.light_log = QtWidgets.QPlainTextEdit()
+        self.light_log.setReadOnly(True)
+        self.light_log.setMaximumHeight(110)
+        self.light_log.setVisible(False)
         self.show_uncorrected = QtWidgets.QCheckBox("Show uncorrected S / R")
         self.notebook_export = QtWidgets.QCheckBox("Save notebook-compatible CSV")
         self.notebook_export.setToolTip(
@@ -108,8 +222,11 @@ class AmbitDialog(QtWidgets.QDialog):
         self.start_button = QtWidgets.QPushButton("Connect and start")
         self.stop_button = QtWidgets.QPushButton("Stop")
         self.stop_button.setEnabled(False)
-        self.status = QtWidgets.QLabel("External LED exposure is not automatically limited; verify safe settings for your hardware.")
+        self.status = QtWidgets.QLabel(
+            "External LED exposure is not automatically limited; verify safe settings for your hardware."
+        )
         self.status.setWordWrap(True)
+        self.status.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         self.plot = pg.PlotWidget()
         self.plot.setLabel("left", "Signal / reference")
         self.plot.setLabel("bottom", "Ambit time (s)")
@@ -118,13 +235,15 @@ class AmbitDialog(QtWidgets.QDialog):
         self.raw_curve = self.plot.plot(pen=pg.mkPen("c"), name="S / R")
         self.raw_curve.setVisible(False)
 
-        # Build the port/protocol/offset controls, run buttons, status, and plot.
         form = QtWidgets.QFormLayout()
         port_row = QtWidgets.QHBoxLayout()
-        port_row.addWidget(self.ports)
+        port_row.addWidget(self.ports, 1)
         port_row.addWidget(self.refresh_button)
         form.addRow("Ambit serial port", port_row)
-        form.addRow("External pulser port", self.pulser_ports)
+        pulser_row = QtWidgets.QHBoxLayout()
+        pulser_row.addWidget(self.pulser_ports, 1)
+        pulser_row.addWidget(self.light_test_button)
+        form.addRow("External pulser port", pulser_row)
         form.addRow("Protocol", self.protocol_label)
         form.addRow("", self.load_button)
         form.addRow("Signal offset", self.offset)
@@ -137,11 +256,13 @@ class AmbitDialog(QtWidgets.QDialog):
         layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(self.protocol_preview)
+        layout.addWidget(self.light_log)
         layout.addLayout(buttons)
         layout.addWidget(self.status)
         layout.addWidget(self.show_uncorrected)
         layout.addWidget(self.plot)
         self.refresh_button.clicked.connect(self.refresh_ports)
+        self.light_test_button.clicked.connect(self.test_lights)
         self.load_button.clicked.connect(self.load)
         self.baseline_button.clicked.connect(self.calculate_baseline)
         self.show_uncorrected.toggled.connect(self.raw_curve.setVisible)
@@ -149,35 +270,65 @@ class AmbitDialog(QtWidgets.QDialog):
         self.stop_button.clicked.connect(self.stop)
         self.refresh_ports()
 
+    @property
+    def _config_widgets(self):
+        return (
+            self.ports,
+            self.pulser_ports,
+            self.refresh_button,
+            self.light_test_button,
+            self.load_button,
+            self.offset,
+            self.baseline_button,
+            self.notebook_export,
+            self.plot_on_p,
+            self.start_button,
+        )
+
     def refresh_ports(self):
-        # Preserve a previously selected or typed port. Otherwise preselect the
-        # Ambit USB ID only when exactly one matching device is found.
-        current = self.ports.currentText()
-        current_pulser = self.pulser_ports.currentText()
-        ports = list(serial.tools.list_ports.comports())
-        self.ports.clear()
-        self.pulser_ports.clear()
-        self.ports.addItems([port.device for port in ports])
-        self.pulser_ports.addItems([port.device for port in ports])
-        matches = [port.device for port in ports if port.vid == 0x1A86 and port.pid == 0x55D4]
-        if current:
-            self.ports.setCurrentText(current)
-        elif len(matches) == 1:
-            self.ports.setCurrentText(matches[0])
-        else:
-            self.ports.setCurrentIndex(-1)
-        pulser_matches = [port.device for port in ports if port.vid == 0x303A and port.pid == 0x1001]
-        if current_pulser:
-            self.pulser_ports.setCurrentText(current_pulser)
-        elif len(pulser_matches) == 1:
-            self.pulser_ports.setCurrentText(pulser_matches[0])
-        else:
-            self.pulser_ports.setCurrentIndex(-1)
+        # List each device once, labeled with its role and USB serial number.
+        # Preselect, in order: the current choice, the device last used (found
+        # by serial number, so a renumbered COM port still matches), or the
+        # only device with the expected USB ID.
+        infos = {}
+        for info in self.comports():
+            infos.setdefault(info.device, info)
+        serials = {
+            getattr(info, "serial_number", None): path for path, info in infos.items()
+        }
+        for combo, role in ((self.ports, "ambit"), (self.pulser_ports, "pulser")):
+            current = selected_port(combo)
+            combo.clear()
+            for path, info in infos.items():
+                combo.addItem(port_label(info), path)
+            remembered = (
+                serials.get(self.remembered_serials.get(role))
+                if self.remembered_serials.get(role)
+                else None
+            )
+            matches = [path for path, info in infos.items() if port_role(info) == role]
+            choice = (
+                current or remembered or (matches[0] if len(matches) == 1 else None)
+            )
+            index = combo.findData(choice) if choice else -1
+            if index >= 0:
+                combo.setCurrentIndex(index)
+            elif choice:
+                combo.setEditText(choice)
+            else:
+                combo.setCurrentIndex(-1)
+
+    def _remember(self, role, path):
+        for info in self.comports():
+            if info.device == path and getattr(info, "serial_number", None):
+                self.remembered_serials[role] = info.serial_number
 
     def load(self):
         # Keep the previous protocol if the dialog is cancelled or the new file
         # fails validation; show the user the reason for a failed load.
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Load Ambit protocol", "", "JSON files (*.json)")
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Load Ambit protocol", "", "JSON files (*.json)"
+        )
         if not path:
             return
         try:
@@ -205,7 +356,8 @@ class AmbitDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.critical(self, "Invalid baseline", str(exc))
             return
         answer = QtWidgets.QMessageBox.question(
-            self, "Apply baseline offset",
+            self,
+            "Apply baseline offset",
             f"Mean S: {mean:.12g} from {count} measurements.\n"
             "Confirm this file follows your lab's baseline procedure. Apply this offset?",
             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
@@ -214,40 +366,67 @@ class AmbitDialog(QtWidgets.QDialog):
         if answer == QtWidgets.QMessageBox.Yes:
             self.offset.setText(repr(mean))
 
+    def _default_folder(self):
+        if self.output_path:
+            return os.path.dirname(self.output_path)
+        return os.path.expanduser("~")
+
     def start(self):
         # Do not start a second worker while one is already running. A port,
         # validated protocol, finite baseline offset, and output path are needed.
         if self.thread is not None:
             return
-        port = self.ports.currentText().strip()
+        port = selected_port(self.ports)
         if not port or self.protocol is None:
-            QtWidgets.QMessageBox.warning(self, "Ambit", "Select a port and load a protocol.")
+            QtWidgets.QMessageBox.warning(
+                self, "Ambit", "Select a port and load a protocol."
+            )
             return
-        pulser_port = self.pulser_ports.currentText().strip()
+        pulser_port = selected_port(self.pulser_ports)
         if any(step[0] == "A" for step in self.protocol) and not pulser_port:
-            QtWidgets.QMessageBox.warning(self, "Ambit", "Select an external pulser port for LED commands.")
+            QtWidgets.QMessageBox.warning(
+                self, "Ambit", "Select an external pulser port for LED commands."
+            )
             return
         if pulser_port and pulser_port.casefold() == port.casefold():
-            QtWidgets.QMessageBox.warning(self, "Ambit", "Ambit and pulser must use different ports.")
+            QtWidgets.QMessageBox.warning(
+                self, "Ambit", "Ambit and pulser must use different ports."
+            )
             return
         try:
             offset = float(self.offset.text())
         except ValueError:
-            QtWidgets.QMessageBox.warning(self, "Ambit", "Enter a numerical signal offset.")
+            QtWidgets.QMessageBox.warning(
+                self, "Ambit", "Enter a numerical signal offset."
+            )
             return
         if not math.isfinite(offset):
-            QtWidgets.QMessageBox.warning(self, "Ambit", "The signal offset must be finite.")
+            QtWidgets.QMessageBox.warning(
+                self, "Ambit", "The signal offset must be finite."
+            )
             return
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save new Ambit CSV", "", "CSV files (*.csv)")
+        default = os.path.join(
+            self._default_folder(), f"ambit_{datetime.now():%Y%m%d-%H%M%S}.csv"
+        )
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save Ambit CSV", default, "CSV files (*.csv)"
+        )
         if not path:
             return
         path = os.path.abspath(path)
         # Module 2 watches its acquisition folder for mass-spec files; placing
         # the differently formatted Ambit CSV there would confuse that reader.
         folder = self.parent().folder_path
-        if folder and os.path.normcase(os.path.realpath(os.path.dirname(path))) == os.path.normcase(os.path.realpath(folder)):
-            QtWidgets.QMessageBox.warning(self, "Ambit", "Save outside the mass-spectrometer acquisition folder.")
+        if folder and os.path.normcase(
+            os.path.realpath(os.path.dirname(path))
+        ) == os.path.normcase(os.path.realpath(folder)):
+            QtWidgets.QMessageBox.warning(
+                self, "Ambit", "Save outside the mass-spectrometer acquisition folder."
+            )
             return
+        self._remember("ambit", port)
+        if pulser_port:
+            self._remember("pulser", pulser_port)
         self.output_path = path
         self.x_values.clear()
         self.y_values.clear()
@@ -255,32 +434,60 @@ class AmbitDialog(QtWidgets.QDialog):
         self.raw_y_values.clear()
         self.curve.setData([], [])
         self.raw_curve.setData([], [])
-        # Run the controller on a dedicated thread and deliver plot updates and
-        # completion status to this dialog through Qt signals.
-        self.thread = QtCore.QThread(self)
-        self.worker = AmbitWorker(
-            port, self.protocol, offset, path, pulser_port or None,
-            self.notebook_export.isChecked(), self.plot_on_p.isChecked(),
+        worker = AmbitWorker(
+            port,
+            self.protocol,
+            offset,
+            path,
+            pulser_port or None,
+            self.notebook_export.isChecked(),
+            self.plot_on_p.isChecked(),
+            open_port=self.open_port,
+            clock=self.clock,
         )
-        self.worker.moveToThread(self.thread)
-        self.thread.started.connect(self.worker.run)
-        self.worker.measurement.connect(self.add_measurement)
-        self.worker.uncorrected.connect(self.add_uncorrected)
-        self.worker.plot_step.connect(self.refresh_plot)
-        self.worker.result.connect(self.show_result)
-        self.worker.finished.connect(self.thread.quit)
-        self.worker.finished.connect(self.worker.deleteLater)
-        self.thread.finished.connect(self.thread_finished)
-        self.thread.finished.connect(self.thread.deleteLater)
-        # Freeze run configuration until the worker finishes, but keep Stop
-        # available. The worker itself owns the shared cancellation event.
-        for widget in (self.ports, self.pulser_ports, self.refresh_button, self.load_button,
-                       self.offset, self.baseline_button, self.notebook_export,
-                       self.plot_on_p, self.start_button):
+        worker.measurement.connect(self.add_measurement)
+        worker.uncorrected.connect(self.add_uncorrected)
+        worker.plot_step.connect(self.refresh_plot)
+        worker.result.connect(self.show_result)
+        self._run_in_thread(worker)
+        self.status.setText("Connecting and running protocol...")
+
+    def _run_in_thread(self, worker):
+        # The thread has no Qt parent: it is owned by this dialog, or by
+        # `_unfinished` if the dialog gives up waiting for it.
+        thread = QtCore.QThread()
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(thread.quit)
+        thread.finished.connect(lambda: self._thread_finished(thread, worker))
+        self.thread = thread
+        self.worker = worker
+        for widget in self._config_widgets:
             widget.setEnabled(False)
         self.stop_button.setEnabled(True)
-        self.status.setText("Connecting and running protocol...")
-        self.thread.start()
+        thread.start()
+
+    def test_lights(self):
+        if self.thread is not None:
+            return
+        pulser_port = selected_port(self.pulser_ports)
+        if not pulser_port:
+            QtWidgets.QMessageBox.warning(
+                self, "Ambit", "Select the external pulser port first."
+            )
+            return
+        self._remember("pulser", pulser_port)
+        transcript = os.path.join(
+            self._default_folder(),
+            f"ambit_light_test_{datetime.now():%Y%m%d-%H%M%S}.serial.jsonl",
+        )
+        self.light_log.clear()
+        self.light_log.setVisible(True)
+        worker = LightTestWorker(pulser_port, transcript, self.open_port, self.clock)
+        worker.line.connect(self.light_log.appendPlainText)
+        worker.result.connect(self.show_result)
+        self._run_in_thread(worker)
+        self.status.setText(f"Testing the external lights on {pulser_port}...")
 
     def add_measurement(self, x, y):
         # x is instrument time in seconds; y is (S - offset) / R.
@@ -302,44 +509,89 @@ class AmbitDialog(QtWidgets.QDialog):
     def uses_output_folder(self, folder):
         # The main window also uses this check when selecting an acquisition
         # folder after an Ambit output path has already been chosen.
-        return (self.output_path is not None
-                and os.path.normcase(os.path.realpath(os.path.dirname(self.output_path)))
-                == os.path.normcase(os.path.realpath(folder)))
+        return self.output_path is not None and os.path.normcase(
+            os.path.realpath(os.path.dirname(self.output_path))
+        ) == os.path.normcase(os.path.realpath(folder))
 
     def show_result(self, message, is_error):
-        # Avoid opening an error dialog while the main window is closing; the
-        # worker also writes errors to stderr.
+        # Avoid opening an error dialog while the main window is closing.
         self.status.setText(message)
-        if is_error and not self.parent()._closing:
+        if (
+            is_error
+            and not getattr(self.parent(), "_closing", False)
+            and self.isVisible()
+        ):
             QtWidgets.QMessageBox.critical(self, "Ambit error", message)
 
+    def is_running(self):
+        return self.thread is not None
+
     def stop(self):
-        # Setting the event is thread-safe; the controller performs serial
-        # cleanup before emitting its final status.
         if self.worker is not None:
             self.worker.stopped.set()
-            self.status.setText("Stopping Ambit...")
+            self.status.setText("Stopping...")
             self.stop_button.setEnabled(False)
 
-    def shutdown(self):
-        # Used when either window closes: request cancellation and wait for the
-        # worker thread so the device is not abandoned mid-operation.
-        self.stop()
-        if self.thread is not None:
-            self.thread.quit()
-            self.thread.wait()
+    def ask_stop(self):
+        answer = QtWidgets.QMessageBox.question(
+            self,
+            "Ambit run in progress",
+            "Stop the run and save?",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No,
+        )
+        return answer == QtWidgets.QMessageBox.Yes
 
-    def thread_finished(self):
-        # Release references and allow the next run to be configured.
+    def stop_and_wait(self, limit_ms=CLOSE_LIMIT_MS):
+        """Stop and wait for the worker in a local event loop, so the window stays responsive."""
+        thread, worker = self.thread, self.worker
+        if thread is None:
+            return True
+        self.stop()
+        loop = QtCore.QEventLoop()
+        timer = QtCore.QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+        thread.finished.connect(loop.quit)
+        timer.start(limit_ms)
+        if thread.isRunning():
+            loop.exec_()
+        timer.stop()
+        if thread.isRunning():
+            _unfinished.append((thread, worker))
+            self.thread = self.worker = None
+            return False
+        return True
+
+    def confirm_stop_for_close(self):
+        """True when the window may close: nothing is running, or the user chose to stop it."""
+        if not self.is_running():
+            return True
+        if not self.ask_stop():
+            return False
+        self.stop_and_wait()
+        return True
+
+    def _thread_finished(self, thread, worker):
+        if (thread, worker) in _unfinished:
+            _unfinished.remove((thread, worker))
+        thread.deleteLater()
+        worker.deleteLater()
+        if self.thread is not thread:
+            return
         self.worker = None
         self.thread = None
-        for widget in (self.ports, self.pulser_ports, self.refresh_button, self.load_button,
-                       self.offset, self.baseline_button, self.notebook_export,
-                       self.plot_on_p, self.start_button):
+        for widget in self._config_widgets:
             widget.setEnabled(True)
         self.stop_button.setEnabled(False)
 
+    def reject(self):
+        # Esc ends here without a closeEvent; it must not hide a running dialog.
+        if self.confirm_stop_for_close():
+            super().reject()
+
     def closeEvent(self, event):
-        # Closing the Ambit window stops its run, independently of mass-spec.
-        self.shutdown()
-        super().closeEvent(event)
+        if self.confirm_stop_for_close():
+            super().closeEvent(event)
+        else:
+            event.ignore()

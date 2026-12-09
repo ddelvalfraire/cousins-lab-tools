@@ -196,9 +196,15 @@ class LabViewModule2(QtWidgets.QMainWindow):
         """
         Handles the application close event.
         """
+        # A running Ambit acquisition keeps the window open unless the user
+        # chooses to stop it, so a stray click cannot end a run.
+        if (
+            hasattr(self, "ambitDialog")
+            and not self.ambitDialog.confirm_stop_for_close()
+        ):
+            event.ignore()
+            return
         self._closing = True
-        if hasattr(self, "ambitDialog"):
-            self.ambitDialog.shutdown()
         self.rawDataPlotFrame.stopBackgroundTasks()
         event.accept()
 
@@ -760,9 +766,13 @@ class LabViewModule2(QtWidgets.QMainWindow):
             logger.info("Folder selection cancelled (Module 2)")
             return
 
-        if hasattr(self, "ambitDialog") and self.ambitDialog.uses_output_folder(folder_path):
+        if hasattr(self, "ambitDialog") and self.ambitDialog.uses_output_folder(
+            folder_path
+        ):
             QtWidgets.QMessageBox.warning(
-                self, "Ambit", "Choose a different mass-spectrometer acquisition folder."
+                self,
+                "Ambit",
+                "Choose a different mass-spectrometer acquisition folder.",
             )
             return
 
