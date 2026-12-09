@@ -30,9 +30,24 @@ class EzPlotAll(QObject):
         self.globalObject = globalObject
         self.rawPlotFrame = rawPlotFrame
         self._is_running = True
+        self._partial_line = ""
 
     def stop(self):
         self._is_running = False
+
+    def _readline(self, file):
+        """
+        Returns the next complete, non-blank line, or "" if there is none yet.
+        EZView may still be writing the last line, so a line without its newline
+        is kept and finished by later reads.
+        """
+        while True:
+            self._partial_line += file.readline()
+            if not self._partial_line.endswith("\n"):
+                return ""
+            line, self._partial_line = self._partial_line, ""
+            if line.strip():
+                return line
 
     def run(self):
         logger.debug("EzPlotAll.run - BEGIN")
@@ -56,9 +71,9 @@ class EzPlotAll(QObject):
 
                     hexChunk = ""
                     current_time = None
-                    current_line = file.readline()
+                    current_line = self._readline(file)
 
-                    if isFirstline:
+                    if isFirstline and current_line:
                         # sets start time
                         isFirstline = False
                         line_chunks = current_line.strip().split("\t")
@@ -73,14 +88,14 @@ class EzPlotAll(QObject):
                                 line_chunks[0][:-4], "%m/%d/%y %H:%M:%S.%f"
                             )
                         hexChunk += line_chunks[1].strip()
-                        current_line = file.readline()
+                        current_line = self._readline(file)
 
                         if current_line == "":
                             # if reached the end of file
                             MAX_POINTS_PER_EMIT = 1
                             # time.sleep(0.5)
                             QtCore.QThread.msleep(100)
-                            current_line = file.readline()
+                            current_line = self._readline(file)
                             continue
 
                     # Processing of hexdata was done by prevuise team and they left no info on what its doing by it works.
