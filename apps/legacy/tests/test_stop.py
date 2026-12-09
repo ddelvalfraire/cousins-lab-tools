@@ -58,10 +58,9 @@ def test_stop_without_keeping_calibrations_resets_them(module):
 def test_stop_saves_every_plotted_point_to_the_raw_data_file(
     module, tmp_path, monkeypatch
 ):
-    # The saved file lands in the Documents folder, or in the working
-    # directory where a Windows path is only a file name.
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys.modules[module.__module__], "documents_folder", lambda user: str(tmp_path)
+    )
     points = SimpleNamespace(
         dataPoints={
             0.5: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
@@ -80,7 +79,7 @@ def test_stop_saves_every_plotted_point_to_the_raw_data_file(
     with mock.patch.object(sys.modules[module.__module__], "Dialog"):
         module.stopDiaAccepted(window, mock.MagicMock())
 
-    [saved] = tmp_path.rglob("*RawDataAcquisition-4971Data.csv")
+    saved = tmp_path / "RawDataAcquisition-4971Data.csv"
     with open(saved, newline="") as file:
         rows = list(csv.reader(file))
     assert rows[1:] == [

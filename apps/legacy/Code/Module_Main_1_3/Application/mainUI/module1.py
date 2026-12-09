@@ -51,6 +51,7 @@ from Code.Module_Main_1_3.Application.CustomWidgets.customCalculationPlot import
     customCalculationPlot,
 )
 from Code.Module_Main_1_3.Application.CustomWidgets.rawPlotFrame import RawPlotFrame
+from Code.Module_Main_1_3.Application.read_data.documents import documents_folder
 from Code.Module_Main_1_3.Application.read_data.getData import GetData
 from Code.Module_Main_1_3.Application.read_data.sharedSingleton import SharedSingleton
 from Code.Module_Main_1_3.Application.uiElements.button import Button
@@ -207,7 +208,7 @@ class LabViewModule1(QtWidgets.QMainWindow):
         """
         Checks if the last autosave was not properly closed and prompts the user to load it.
         """
-        path = "C:\\Users\\" + self.user + "\\Documents\\ApplicationData"
+        path = os.path.join(documents_folder(self.user), "ApplicationData")
         autosave_path = os.path.join(path, "autosave.json")
         if os.path.exists(autosave_path):
             try:
@@ -2011,13 +2012,13 @@ class LabViewModule1(QtWidgets.QMainWindow):
         file_name = now.strftime("%d-%m-%y %H-%M-%S")
 
         # create path if it doesn't exist
-        path = "C:\\Users\\" + self.user + "\\Documents\\Calibrations"
+        path = os.path.join(documents_folder(self.user), "Calibrations")
         if not os.path.exists(path):
             os.makedirs(path)
 
         # Invoke Save File Dialog - returns the path of the file and file type
         path, ok = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Save File", path + "\\" + file_name, "CSV Files (*.csv)"
+            self, "Save File", os.path.join(path, file_name), "CSV Files (*.csv)"
         )
 
         # if file type is not null
@@ -2089,7 +2090,7 @@ class LabViewModule1(QtWidgets.QMainWindow):
         """
 
         # create directory if it doesn't already exist
-        path = "C:\\Users\\" + self.user + "\\Documents\\TableData"
+        path = os.path.join(documents_folder(self.user), "TableData")
         if not os.path.exists(path):
             os.makedirs(path)
 
@@ -2123,7 +2124,7 @@ class LabViewModule1(QtWidgets.QMainWindow):
         """
 
         # create directory if it doesn't already exist
-        path = "C:\\Users\\" + self.user + "\\Documents\\RawData"
+        path = os.path.join(documents_folder(self.user), "RawData")
         if not os.path.exists(path):
             os.makedirs(path)
 
@@ -2178,7 +2179,7 @@ class LabViewModule1(QtWidgets.QMainWindow):
             ok = True
         else:
             logger.info("Saving all data")
-            path = "C:\\Users\\" + self.user + "\\Documents\\ApplicationData"
+            path = os.path.join(documents_folder(self.user), "ApplicationData")
             if not os.path.exists(path):
                 os.makedirs(path)
 
@@ -2244,7 +2245,7 @@ class LabViewModule1(QtWidgets.QMainWindow):
         Performs the autosave to a default file.
         """
         logger.info("Autosave starting (timer timeout)")
-        path = "C:\\Users\\" + self.user + "\\Documents\\ApplicationData"
+        path = os.path.join(documents_folder(self.user), "ApplicationData")
         if not os.path.exists(path):
             os.makedirs(path)
         autosave_path = os.path.join(path, "autosave.json")
@@ -2260,7 +2261,7 @@ class LabViewModule1(QtWidgets.QMainWindow):
             ok = True
         else:
             logger.info("Loading all data")
-            path = "C:\\Users\\" + self.user + "\\Documents\\ApplicationData"
+            path = os.path.join(documents_folder(self.user), "ApplicationData")
             path, ok = QtWidgets.QFileDialog.getOpenFileName(
                 self, "Load All Data", path, "JSON Files (*.json)"
             )
