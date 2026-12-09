@@ -451,8 +451,7 @@ def run_protocol(
             port,
             stopped,
         )
-        firmware = ambit.start()
-        metadata.update(firmware=firmware.version, hello_reply=firmware.hello)
+        ambit.start()
         ended = _execute(
             protocol,
             ambit,
@@ -469,7 +468,7 @@ def run_protocol(
     except Cancelled:
         status, reason = "stopped_by_user", "user"
     except DeviceError as exc:
-        started = ambit is not None and ambit.firmware is not None
+        started = ambit is not None and ambit.run_started
         status, reason, cause = (
             ("device_ended" if started else "failed"),
             exc.reason,
@@ -483,6 +482,11 @@ def run_protocol(
     finally:
         # Each cleanup step runs even if an earlier one failed.
         if ambit is not None:
+            # Recorded even when startup failed after hello, for diagnosis.
+            if ambit.firmware is not None:
+                metadata.update(
+                    firmware=ambit.firmware.version, hello_reply=ambit.firmware.hello
+                )
             problems += ambit.stop()
         if pulser is not None:
             problems += pulser.close()

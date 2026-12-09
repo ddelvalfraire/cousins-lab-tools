@@ -237,6 +237,20 @@ def test_q16_firmware_version_in_metadata(tmp_path, variant, hello, expected):
     assert bench.metadata()["firmware"] == expected
 
 
+def test_device_that_answers_hello_but_never_starts_a_run(tmp_path):
+    (tmp_path / "first").mkdir()
+    first = Bench(tmp_path / "first")
+    first.run(readings(1))
+    hello_s = first.events("hello")[0]["t_ms"] / 1000
+    bench = Bench(tmp_path, AmbitFaults(silent_from=hello_s + 0.01))
+    outcome = bench.run(readings(1))
+    assert (outcome.status, outcome.reason) == ("failed", "no_run_reply")
+    metadata = bench.metadata()
+    assert metadata["status"] == "failed", "no run started, so the device ended none"
+    assert metadata["firmware"] == "hjc (0.0.x, build unknown)"
+    assert metadata["hello_reply"] == "NEW Name Here Ready"
+
+
 def test_q16_boot_banner_names_the_build(tmp_path):
     bench = Bench(tmp_path, start="booting")
     outcome = bench.run(readings(1))

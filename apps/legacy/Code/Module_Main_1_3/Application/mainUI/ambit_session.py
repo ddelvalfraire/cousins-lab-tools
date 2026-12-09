@@ -229,6 +229,7 @@ class AmbitSession(_Device):
         super().__init__(port, clock, log, port_name, cancel)
         self.ended = None
         self.firmware = None
+        self.run_started = False  # the device printed Run after ww
         self._splitter = LineSplitter()
         self._events = collections.deque()
         self._saw_idle = False
@@ -421,6 +422,7 @@ class AmbitSession(_Device):
                     "no_run_reply",
                     f"The Ambit on {self.port_name} answered hello but did not start a run (no 'Run' within 1 s).",
                 )
+            self.run_started = True
             self._send(b"A\x00")
             self._last_poke = self.clock.now()
             return self.firmware
