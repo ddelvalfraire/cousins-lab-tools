@@ -39,6 +39,9 @@ CSV_COLUMNS = [
     "flags",
 ]
 NOTEBOOK_COLUMNS = ["T", "S", "R", "F", "B", "ACT", "Blue", "Red"]
+# The notebook's offset protocol (cell 8, protocols/signal_offset_protocol.json):
+# 50 readings 0.1 s apart with the Ambit light off, taken on a blank.
+OFFSET_PROTOCOL = [["M", 50, 0.1, 0]]
 
 
 # A protocol is data in a JSON file, not executable Python. Reject malformed or
@@ -149,13 +152,16 @@ def describe_protocol(protocol):
     return "\n".join(lines)
 
 
-def baseline_mean(path):
+def baseline_values(path):
+    """The S of every recorded reading in a baseline CSV; missed triggers have none."""
     with open(path, newline="", encoding="utf-8-sig") as file:
         reader = csv.DictReader(file)
         if reader.fieldnames is None or "S" not in reader.fieldnames:
             raise ValueError("Baseline CSV must contain an S column.")
         values = []
         for line, row in enumerate(reader, 2):
+            if "missed" in (row.get("flags") or "").split(";"):
+                continue
             try:
                 value = float(row["S"])
             except (TypeError, ValueError) as exc:
@@ -163,6 +169,11 @@ def baseline_mean(path):
             if not math.isfinite(value):
                 raise ValueError(f"Non-finite S value on CSV line {line}.")
             values.append(value)
+    return values
+
+
+def baseline_mean(path):
+    values = baseline_values(path)
     if not values:
         raise ValueError("Baseline CSV contains no measurements.")
     mean = statistics.fmean(values)
@@ -386,6 +397,7 @@ def run_protocol(
     on_plot_step=None,
     clock=None,
     open_port=None,
+    offset_source=None,
 ):
     if not math.isfinite(offset):
         raise ValueError("Offset must be a finite number.")
@@ -403,6 +415,7 @@ def run_protocol(
         "status": "running",
         "protocol": protocol,
         "offset": offset,
+        "offset_source": offset_source or {"type": "entered"},
         "ambit_port": port,
         "pulser_port": pulser_port if uses_pulser else None,
         "notebook_csv": notebook_export,
@@ -534,3 +547,79 @@ def _summary(status, cause, problems, counts, paths, notebook_export):
     if problems:
         parts.append("Also: " + " ".join(problems))
     return "\n".join(part for part in parts if part)
+
+
+@dataclasses.dataclass
+class OffsetOutcome:
+    offset: float | None  # the value the offset field gets, or None to leave it
+    message: str
+    is_error: bool
+    source: dict | None = None  # what the next run records as `offset_source`
+
+
+def measure_offset(
+    port, output_path, stopped, on_measurement=None, clock=None, open_port=None
+):
+    """Run the offset protocol on a blank and average the S it recorded.
+
+    It runs as a normal run with offset 0, so a device warning, a missed
+    trigger, a stop or a closed window is handled as in any run.
+    """
+    outcome = run_protocol(
+        port,
+        OFFSET_PROTOCOL,
+        0.0,
+        output_path,
+        stopped,
+        on_measurement or (lambda _t, _f: None),
+        clock=clock,
+        open_port=open_port,
+        offset_source={"type": "none", "reason": "offset measurement"},
+    )
+    if outcome.status != "completed":
+        return OffsetOutcome(
+            None, f"No offset measured.\n{outcome.message}", outcome.is_error
+        )
+    try:
+        values = baseline_values(output_path)
+    except (OSError, ValueError, csv.Error) as exc:
+        return OffsetOutcome(
+            None, f"No offset measured: could not read {output_path} ({exc}).", True
+        )
+    if not values:
+        return OffsetOutcome(
+            None, "No offset measured: the Ambit recorded no readings.", True
+        )
+    offset = round(statistics.fmean(values), 2)
+    result = {
+        "offset": offset,
+        "readings": len(values),
+        "missed": outcome.metadata.get("missed", 0),
+        "std": statistics.stdev(values) if len(values) > 1 else 0.0,
+        "min": min(values),
+        "max": max(values),
+    }
+    missed = f", {result['missed']} missed" if result["missed"] else ""
+    message = (
+        f"Offset {offset:.2f} from {result['readings']} readings (standard deviation "
+        f"{result['std']:.1f}, range {result['min']:g} to {result['max']:g}{missed}). "
+        f"Saved to {output_path}."
+    )
+    is_error = outcome.is_error
+    try:
+        _write_metadata(
+            family_paths(output_path)["metadata"],
+            {**outcome.metadata, "offset_result": result},
+        )
+    except (OSError, ValueError) as exc:
+        message += f"\nThe offset was not added to the metadata file ({exc})."
+        is_error = True
+    if outcome.is_error:
+        message += f"\n{outcome.message}"
+    source = {
+        "type": "measured",
+        "csv": output_path,
+        "readings": result["readings"],
+        "std": result["std"],
+    }
+    return OffsetOutcome(offset, message, is_error, source)
