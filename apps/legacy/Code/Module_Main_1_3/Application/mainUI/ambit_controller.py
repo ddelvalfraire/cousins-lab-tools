@@ -514,12 +514,15 @@ def run_protocol(
             run_ended_utc=_utc_now(),
             problems=list(problems),
         )
-        try:
-            _write_metadata(paths["metadata"], metadata)
-        except (OSError, ValueError) as exc:
-            problems.append(
-                f"The metadata file could not be updated ({exc}); it may still say 'running'."
-            )
+        # A CSV that could not be opened (say, open in Excel) still holds the
+        # previous run, so its metadata must keep describing that run.
+        if output is not None:
+            try:
+                _write_metadata(paths["metadata"], metadata)
+            except (OSError, ValueError) as exc:
+                problems.append(
+                    f"The metadata file could not be updated ({exc}); it may still say 'running'."
+                )
     return RunOutcome(
         status,
         reason,

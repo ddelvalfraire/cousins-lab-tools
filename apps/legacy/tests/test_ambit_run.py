@@ -411,6 +411,25 @@ class _FailingFile:
         return getattr(self._file, name)
 
 
+def test_q31_locked_csv_keeps_the_previous_run_and_its_metadata(tmp_path, monkeypatch):
+    bench = Bench(tmp_path)
+    for key in ("csv", "metadata"):
+        Path(bench.paths[key]).write_text("previous run\n", encoding="utf-8")
+
+    def locked(path, *args, **kwargs):
+        if path == bench.paths["csv"]:
+            raise PermissionError(13, "Permission denied", path)
+        return open(path, *args, **kwargs)
+
+    monkeypatch.setattr(ambit_controller, "open", locked, raising=False)
+    outcome = bench.run(readings(3))
+    assert (outcome.status, outcome.reason) == ("failed", "file_write_failed")
+    assert "Excel" in outcome.message
+    for key in ("csv", "metadata"):
+        assert Path(bench.paths[key]).read_text(encoding="utf-8") == "previous run\n"
+    assert bench.ambit.runs == 0
+
+
 def test_q31_transcript_failure_is_reported_and_the_run_continues(
     tmp_path, monkeypatch
 ):
