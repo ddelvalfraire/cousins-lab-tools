@@ -1,23 +1,44 @@
 import csv
-import importlib
+import dataclasses
 import json
 import math
 import os
 import statistics
-import threading
-import time
-from datetime import datetime, timezone
+import sys
+import traceback
+from datetime import UTC, datetime
 
-import serial
-
-
-# A cooperative stop is distinct from a serial or protocol error, so the UI can
-# report a user-requested stop without displaying an error dialog.
-class AmbitStopped(Exception):
-    pass
-
+from Code.Module_Main_1_3.Application.mainUI.ambit_protocol import Measurement, classify
+from Code.Module_Main_1_3.Application.mainUI.ambit_session import (
+    AmbitSession,
+    Cancelled,
+    DeviceError,
+    Missed,
+    MonotonicClock,
+    PulserSession,
+    RunEnded,
+    Transcript,
+    open_or_explain,
+    open_serial,
+)
 
 PULSER_CHANNELS = {"B": 2, "R": 4}
+CSV_COLUMNS = [
+    "timestamp_utc",
+    "T_ms",
+    "S",
+    "R",
+    "F",
+    "B",
+    "offset",
+    "fluorescence",
+    "raw_response",
+    "ACT",
+    "Blue",
+    "Red",
+    "flags",
+]
+NOTEBOOK_COLUMNS = ["T", "S", "R", "F", "B", "ACT", "Blue", "Red"]
 
 
 # A protocol is data in a JSON file, not executable Python. Reject malformed or
@@ -52,15 +73,29 @@ def validate_protocol(protocol):
         if command == "M" and len(step) == 4:
             count, interval, actinic = step[1:]
             if type(count) is not int or count < 1:
-                raise ValueError(f"Step {index}: measurement count must be a positive integer.")
-            if type(interval) not in (int, float) or not math.isfinite(interval) or interval <= 0:
-                raise ValueError(f"Step {index}: interval must be a positive finite number.")
+                raise ValueError(
+                    f"Step {index}: measurement count must be a positive integer."
+                )
+            if (
+                type(interval) not in (int, float)
+                or not math.isfinite(interval)
+                or interval <= 0
+            ):
+                raise ValueError(
+                    f"Step {index}: interval must be a positive finite number."
+                )
             _validate_intensity("Ambit", actinic)
             duration = count * interval
         elif command == "W" and len(step) == 2:
             duration = step[1]
-            if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
-                raise ValueError(f"Step {index}: wait must be a non-negative finite number.")
+            if (
+                type(duration) not in (int, float)
+                or not math.isfinite(duration)
+                or duration < 0
+            ):
+                raise ValueError(
+                    f"Step {index}: wait must be a non-negative finite number."
+                )
         elif command == "P" and len(step) == 1:
             pass
         elif command == "A" and len(step) == 3:
@@ -101,11 +136,12 @@ def describe_protocol(protocol):
             duration = 0
             action = "Plot update (when P-step plotting is enabled)"
         lines.append(
-            f"{index}. {elapsed:g} s: {action} "
-            f"[Ambit={ambit}, Blue={blue}, Red={red}]"
+            f"{index}. {elapsed:g} s: {action} [Ambit={ambit}, Blue={blue}, Red={red}]"
         )
         elapsed += duration
-    lines.append(f"Estimated duration: {elapsed:g} s (excludes communication and other delays).")
+    lines.append(
+        f"Estimated duration: at least {elapsed:g} s (excludes communication and other delays)."
+    )
     lines.append(
         "Exposure warning: verify safe light intensities, durations, and cooldowns "
         "with the instrument owner. No exposure limits are enforced."
@@ -135,286 +171,366 @@ def baseline_mean(path):
     return mean, len(values)
 
 
-def _pulser_command(pulser, command, stopped):
-    pulser.write(command.encode("ascii"))
-    pulser.flush()
-    _wait_for(pulser, "Done", stopped)
+def family_paths(output_path):
+    """The CSV and its sidecar files. Replacing the CSV replaces all of them."""
+    output_path = str(output_path)
+    return {
+        "csv": output_path,
+        "metadata": output_path + ".metadata.json",
+        "transcript": output_path + ".serial.jsonl",
+        "notebook": output_path + ".notebook.csv",
+    }
 
 
-def _wait(seconds, stopped):
-    deadline = time.monotonic() + seconds
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return
-        if stopped.wait(min(remaining, 0.02)):
-            raise AmbitStopped()
+def _utc_now():
+    return datetime.now(UTC).isoformat()
 
 
-# Assemble one ASCII response from the serial stream. The device's short read
-# timeout lets this loop check cancellation and the overall monotonic deadline.
-# Empty CR/LF delimiters and non-ASCII bytes are ignored; a partial line that
-# never receives a delimiter is rejected on timeout.
-def _read_line(device, timeout, stopped):
-    deadline = time.monotonic() + timeout
-    result = bytearray()
-    while time.monotonic() < deadline:
-        if stopped.is_set():
-            raise AmbitStopped()
-        char = device.read(1)
-        if char in (b"\r", b"\n"):
-            if result:
-                return result.decode("ascii")
-        elif char and 0 < char[0] < 128:
-            result.extend(char)
-    raise TimeoutError("Timed out waiting for an Ambit response.")
+def _write_metadata(path, metadata):
+    # Write a temporary file and swap it in, so a failed write leaves the
+    # previous valid record in place.
+    temporary = path + ".tmp"
+    try:
+        with open(temporary, "w", encoding="utf-8") as file:
+            json.dump(metadata, file, indent=2, allow_nan=False)
+            file.write("\n")
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.remove(temporary)
+        except OSError:
+            pass
+        raise
 
 
-# Read successive lines until one contains the expected handshake text. The
-# timeout applies to the whole wait, not separately to every line.
-def _wait_for(device, target, stopped, timeout=1):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        line = _read_line(device, max(0.001, deadline - time.monotonic()), stopped)
-        if target in line:
-            return
-    raise TimeoutError(f"Ambit did not respond with {target!r}.")
+def _describe_file_error(exc):
+    name = exc.filename or "an output file"
+    return (
+        f"Could not write {name}: {exc.strerror or exc}. If it is open in another program "
+        "such as Excel, close it and try again."
+    )
 
 
-# An Ambit measurement starts with T: and contains comma-separated key:value
-# fields. T, S, and R are required; any other numeric fields are retained in
-# the dictionary. Reject malformed and non-finite values rather than plotting
-# or saving a misleading computed result.
-def _parse_measurement(line):
-    values = {}
-    if not line.startswith("T:"):
-        raise ValueError(f"Unexpected Ambit measurement: {line!r}")
-    for item in line.split(","):
-        if ":" in item:
-            key, value = item.split(":", 1)
-            try:
-                values[key] = float(value)
-            except ValueError as exc:
-                raise ValueError(f"Invalid Ambit value for {key!r}: {value!r}") from exc
-            if not math.isfinite(values[key]):
-                raise ValueError(f"Non-finite Ambit value for {key!r}.")
-    if not all(key in values for key in ("T", "S", "R")):
-        raise ValueError("Ambit measurement is missing T, S, or R.")
-    return values
+@dataclasses.dataclass
+class RunOutcome:
+    status: str  # completed, stopped_by_user, device_ended or failed
+    reason: str | None
+    message: str
+    is_error: bool
+    metadata: dict
 
 
-def _export_notebook_csv(data_path, output):
-    import pandas as pd
+class _Rows:
+    """Writes one CSV row per trigger and flushes it, so a crash keeps every row."""
 
+    def __init__(self, file, offset):
+        self.file = file
+        self.offset = offset
+        self.writer = csv.writer(file)
+        self.counts = {"rows": 0, "flagged": 0, "missed": 0, "late": 0}
+        self.writer.writerow(CSV_COLUMNS)
+        file.flush()
+
+    def _write(self, row):
+        self.writer.writerow(row)
+        self.file.flush()
+        self.counts["rows"] += 1
+
+    def reading(self, reading, lights):
+        m = reading.measurement
+        fluorescence = None if m.r == 0 else (m.s - self.offset) / m.r
+        self._write(
+            [
+                _utc_now(),
+                m.t_ms,
+                m.s,
+                m.r,
+                "" if m.f is None else m.f,
+                "" if m.b is None else m.b,
+                self.offset,
+                "" if fluorescence is None else fluorescence,
+                m.raw,
+                lights["ACT"],
+                _cell(lights["B"]),
+                _cell(lights["R"]),
+                ";".join(reading.flags),
+            ]
+        )
+        if reading.flags:
+            self.counts["flagged"] += 1
+        if "late" in reading.flags:
+            self.counts["late"] += 1
+        return fluorescence
+
+    def missed(self, lights):
+        self._write(
+            [
+                _utc_now(),
+                "",
+                "",
+                "",
+                "",
+                "",
+                self.offset,
+                "",
+                "",
+                lights["ACT"],
+                _cell(lights["B"]),
+                _cell(lights["R"]),
+                "missed",
+            ]
+        )
+        self.counts["missed"] += 1
+
+
+def _cell(value):
+    return "" if value is None else value
+
+
+def _export_notebook_csv(data_path, notebook_path):
+    # The notebook's column layout. Missed triggers are left out, as the
+    # notebook leaves out a failed trigger.
     records = []
     with open(data_path, newline="", encoding="utf-8") as data_file:
-        reader = csv.DictReader(data_file)
-        required = {"raw_response", "ACT", "Blue", "Red"}
-        if reader.fieldnames is None or not required.issubset(reader.fieldnames):
-            raise ValueError("Detailed CSV is missing fields needed for notebook export.")
-        for line, row in enumerate(reader, 2):
-            if not row.get("raw_response") or any(row.get(key) is None for key in required):
-                raise ValueError(f"Incomplete detailed CSV row on line {line}.")
-            values = {}
-            for item in row["raw_response"].split(","):
-                if ":" not in item:
-                    continue
-                key, value = item.split(":", 1)
-                if key and value.isdecimal():
-                    values[key] = int(value)
-                elif key and value.count(".") == 1 and value.replace(".", "0").isdecimal():
-                    values[key] = float(value)
+        for row in csv.DictReader(data_file):
+            if "missed" in row.get("flags", "").split(";"):
+                continue
+            measurement = classify(row.get("raw_response") or "")
+            if not isinstance(measurement, Measurement):
+                continue
+            values = measurement.as_notebook_values()
             for key in ("ACT", "Blue", "Red"):
-                values[key] = int(row[key]) if row[key] else None
+                values[key] = int(row[key]) if row.get(key) else ""
             records.append(values)
-    pd.DataFrame(records).to_csv(output, index=False)
-    output.flush()
+    columns = [
+        key for key in NOTEBOOK_COLUMNS if any(key in record for record in records)
+    ]
+    with open(notebook_path, "w", newline="", encoding="utf-8") as output:
+        writer = csv.DictWriter(output, columns or NOTEBOOK_COLUMNS, restval="")
+        writer.writeheader()
+        writer.writerows(records)
 
 
-# Execute a validated protocol on a worker thread. `stopped` is a threading
-# Event shared with the UI; `on_measurement` receives instrument time in
-# seconds and computed fluorescence after each successful CSV write.
-def run_protocol(port, protocol, offset, output_path, stopped, on_measurement,
-                 pulser_port=None, on_uncorrected=None, notebook_export=False,
-                 on_plot_step=None):
+def _execute(
+    protocol,
+    ambit,
+    pulser,
+    rows,
+    clock,
+    lights,
+    on_measurement,
+    on_uncorrected,
+    on_plot_step,
+):
+    for step in protocol:
+        # Notice a device that ended the run before acting on the next step.
+        ended = ambit.check()
+        if ended is not None:
+            return ended
+        if step[0] == "W":
+            ended = ambit.wait(step[1])
+            if ended is not None:
+                return ended
+        elif step[0] == "P":
+            if on_plot_step is not None:
+                on_plot_step()
+        elif step[0] == "A":
+            channel, intensity = step[1:]
+            hardware_channel = PULSER_CHANNELS[channel]
+            if intensity:
+                pulser.command(f"DAC,{hardware_channel},{intensity},")
+                pulser.command(f"LED_ON,{hardware_channel},")
+            else:
+                pulser.command(f"LED_OFF,{hardware_channel},")
+            lights[channel] = intensity
+        elif step[0] == "M":
+            count, interval, actinic = step[1:]
+            ambit.set_actinic(actinic)
+            lights["ACT"] = actinic
+            for _ in range(count):
+                result = ambit.trigger()
+                if isinstance(result, RunEnded):
+                    return result
+                if isinstance(result, Missed):
+                    rows.missed(lights)
+                else:
+                    fluorescence = rows.reading(result, lights)
+                    m = result.measurement
+                    if fluorescence is not None:
+                        on_measurement(m.t_ms / 1000, fluorescence)
+                        if on_uncorrected is not None:
+                            on_uncorrected(m.t_ms / 1000, m.s / m.r)
+                # The schedule is a lower bound: a slow reply delays the next G.
+                remaining = interval - (clock.now() - result.sent_at)
+                if remaining > 0:
+                    ended = ambit.wait(remaining)
+                    if ended is not None:
+                        return ended
+    return ambit.check()
+
+
+# Execute a validated protocol on a worker thread. `stopped` is the one
+# cancellation event; every read checks it. `on_measurement` receives Ambit
+# time in seconds and fluorescence after each row is written. `clock` and
+# `open_port` are the test seams: production uses time.monotonic and pyserial.
+def run_protocol(
+    port,
+    protocol,
+    offset,
+    output_path,
+    stopped,
+    on_measurement,
+    pulser_port=None,
+    on_uncorrected=None,
+    notebook_export=False,
+    on_plot_step=None,
+    clock=None,
+    open_port=None,
+):
     if not math.isfinite(offset):
         raise ValueError("Offset must be a finite number.")
-    # Validate again immediately before opening hardware, including when a
-    # caller supplies a protocol directly rather than using load_protocol.
     validate_protocol(protocol)
-    if any(step[0] == "A" for step in protocol) and not pulser_port:
+    uses_pulser = any(step[0] == "A" for step in protocol)
+    if uses_pulser and not pulser_port:
         raise ValueError("A pulser serial port is required for external LED commands.")
     if pulser_port and pulser_port.casefold() == port.casefold():
         raise ValueError("Ambit and pulser must use different serial ports.")
-    if notebook_export:
-        importlib.import_module("pandas")
-    device = None
-    pulser = None
-    start_requested = False
-    primary_error = None
-    notebook_file = None
+    clock = clock or MonotonicClock()
+    open_port = open_port or open_serial
+    paths = family_paths(output_path)
+    metadata = {
+        "run_started_utc": _utc_now(),
+        "status": "running",
+        "protocol": protocol,
+        "offset": offset,
+        "ambit_port": port,
+        "pulser_port": pulser_port if uses_pulser else None,
+        "notebook_csv": notebook_export,
+        "plot_on_p": on_plot_step is not None,
+        "transcript": os.path.basename(paths["transcript"]),
+        "firmware": None,
+    }
+    status, reason, cause = "completed", None, None
+    problems = []
+    output = transcript = ambit = pulser = rows = None
+    lights = {"ACT": 0, "B": None, "R": None}
     try:
+        # The user confirmed replacing the CSV, so every sidecar of the old
+        # run goes too; a notebook CSV this run does not write is deleted.
+        output = open(paths["csv"], "w", newline="", encoding="utf-8")  # noqa: SIM115
+        if not notebook_export and os.path.lexists(paths["notebook"]):
+            os.remove(paths["notebook"])
+        _write_metadata(paths["metadata"], metadata)
+        transcript = Transcript(paths["transcript"], clock)
+        rows = _Rows(output, offset)
         if stopped.is_set():
-            raise AmbitStopped()
-        metadata_path = str(output_path) + ".metadata.json"
-        if os.path.lexists(metadata_path):
-            raise FileExistsError(f"Metadata file already exists: {metadata_path}")
-        notebook_path = str(output_path) + ".notebook.csv"
-        if notebook_export and os.path.lexists(notebook_path):
-            raise FileExistsError(f"Notebook CSV already exists: {notebook_path}")
-        # Exclusive creation protects existing files. The header is flushed
-        # before connecting, so a failed connection can leave a header-only CSV.
-        with open(output_path, "x", newline="", encoding="utf-8") as output:
-            metadata = {
-                "run_started_utc": datetime.now(timezone.utc).isoformat(),
-                "protocol": protocol,
-                "offset": offset,
-                "ambit_port": port,
-                "pulser_port": pulser_port if any(step[0] == "A" for step in protocol) else None,
-                "notebook_csv": notebook_export,
-                "plot_on_p": on_plot_step is not None,
-            }
-            with open(metadata_path, "x", encoding="utf-8") as metadata_file:
-                json.dump(metadata, metadata_file, indent=2, allow_nan=False)
-                metadata_file.write("\n")
-            writer = csv.writer(output)
-            writer.writerow(["timestamp_utc", "T_ms", "S", "R", "F", "B",
-                             "offset", "fluorescence", "raw_response",
-                             "ACT", "Blue", "Red"])
-            output.flush()
-            if notebook_export:
-                notebook_file = open(notebook_path, "x", newline="", encoding="utf-8")
-            ambit_actinic = 0
-            external_lights = {"B": None, "R": None}
-            if any(step[0] == "A" for step in protocol):
-                pulser = serial.Serial(pulser_port, 115200, timeout=0.05, write_timeout=1,
-                                       dsrdtr=True, rtscts=False)
-                _pulser_command(pulser, "LED_OFF,0,\n", stopped)
-                external_lights = {"B": 0, "R": 0}
-            # Match the notebook's serial startup sequence. Record that startup
-            # was requested before sending "ww" so cleanup also runs if the
-            # handshake fails partway through.
-            device = serial.Serial(port, 115200, timeout=0.05, write_timeout=1, rtscts=False)
-            device.write(b"hello\n")
-            _wait_for(device, "NEW Name", stopped)
-            start_requested = True
-            device.write(b"ww\n")
-            _wait_for(device, "Start", stopped)
-            _wait_for(device, "Run", stopped)
-            device.write(bytes([65, 0]))
-            device.flush()
-            # Waits and sampling intervals use Event.wait so Stop interrupts them.
-            for step in protocol:
-                if stopped.is_set():
-                    raise AmbitStopped()
-                if step[0] == "W":
-                    _wait(step[1], stopped)
-                elif step[0] == "P" and on_plot_step is not None:
-                    on_plot_step()
-                elif step[0] == "A":
-                    channel, intensity = step[1:]
-                    hardware_channel = PULSER_CHANNELS[channel]
-                    if intensity:
-                        _pulser_command(pulser, f"DAC,{hardware_channel},{intensity},\n", stopped)
-                        _pulser_command(pulser, f"LED_ON,{hardware_channel},\n", stopped)
-                    else:
-                        _pulser_command(pulser, f"LED_OFF,{hardware_channel},\n", stopped)
-                    external_lights[channel] = intensity
-                elif step[0] == "M":
-                    device.write(bytes([65, step[3]]))
-                    device.flush()
-                    ambit_actinic = step[3]
-                    for _ in range(step[1]):
-                        if stopped.is_set():
-                            raise AmbitStopped()
-                        started = time.monotonic()
-                        device.write(b"G")
-                        device.flush()
-                        # A trigger reads one response; T is instrument time in
-                        # milliseconds. S and R are the signal and reference.
-                        raw = _read_line(device, 0.5, stopped)
-                        measurement = _parse_measurement(raw)
-                        fluorescence = None
-                        if measurement["R"] != 0:
-                            fluorescence = (measurement["S"] - offset) / measurement["R"]
-                        # This UTC timestamp is assigned by the host after
-                        # receiving the response, not by a shared hardware
-                        # trigger. F and B are optional; retain the raw line.
-                        timestamp = datetime.now(timezone.utc).isoformat()
-                        writer.writerow([timestamp, measurement["T"], measurement["S"], measurement["R"],
-                                         measurement.get("F", ""), measurement.get("B", ""), offset,
-                                         fluorescence if fluorescence is not None else "", raw,
-                                         ambit_actinic, external_lights["B"], external_lights["R"]])
-                        output.flush()
-                        # Preserve the raw row even when R=0, then stop rather
-                        # than divide by zero or emit a fabricated plot point.
-                        if fluorescence is None:
-                            raise ValueError("Ambit returned R=0; raw measurement was saved, but fluorescence is undefined.")
-                        on_measurement(measurement["T"] / 1000, fluorescence)
-                        if on_uncorrected is not None:
-                            on_uncorrected(measurement["T"] / 1000, measurement["S"] / measurement["R"])
-                        # Include serial-read time in the interval. If reading
-                        # took longer than requested, the next reading starts
-                        # without another sleep; precise timing is not assured.
-                        remaining = step[2] - (time.monotonic() - started)
-                        if remaining > 0:
-                            _wait(remaining, stopped)
-    # Preserve the original failure while attempting every cleanup operation.
-    except Exception as exc:
-        primary_error = exc
+            raise Cancelled()
+        # Every start assumes the last run died badly: LEDs off first, then
+        # end any Ambit run still in progress (startup phase 1).
+        if uses_pulser:
+            pulser = PulserSession(open_port, pulser_port, clock, transcript, stopped)
+            pulser.start()
+            lights.update(B=0, R=0)
+        ambit = AmbitSession(
+            open_or_explain(open_port, port, "ambit", "Ambit"),
+            clock,
+            transcript,
+            port,
+            stopped,
+        )
+        firmware = ambit.start()
+        metadata.update(firmware=firmware.version, hello_reply=firmware.hello)
+        ended = _execute(
+            protocol,
+            ambit,
+            pulser,
+            rows,
+            clock,
+            lights,
+            on_measurement,
+            on_uncorrected,
+            on_plot_step,
+        )
+        if ended is not None:
+            status, reason, cause = "device_ended", ended.reason, ended.message
+    except Cancelled:
+        status, reason = "stopped_by_user", "user"
+    except DeviceError as exc:
+        started = ambit is not None and ambit.firmware is not None
+        status, reason, cause = (
+            ("device_ended" if started else "failed"),
+            exc.reason,
+            str(exc),
+        )
+    except OSError as exc:
+        status, reason, cause = "failed", "file_write_failed", _describe_file_error(exc)
+    except Exception as exc:  # noqa: BLE001 - the devices must still be stopped and the run recorded
+        traceback.print_exc(file=sys.stderr)
+        status, reason, cause = "failed", "internal_error", f"Unexpected error: {exc}"
     finally:
-        cleanup_errors = []
+        # Each cleanup step runs even if an earlier one failed.
+        if ambit is not None:
+            problems += ambit.stop()
         if pulser is not None:
+            problems += pulser.close()
+        if output is not None:
             try:
-                pulser.write(b"LED_OFF,0,\n")
-                pulser.flush()
-                _wait_for(pulser, "Done", threading.Event())
-            except (serial.SerialException, OSError, TimeoutError) as exc:
-                cleanup_errors.append(f"turning off external LEDs: {exc}")
-        if pulser is not None:
+                output.close()
+            except OSError as exc:
+                problems.append(_describe_file_error(exc))
+        if transcript is not None:
+            transcript.close()
+            if transcript.error is not None:
+                problems.append(
+                    f"The serial transcript could not be written ({transcript.error})."
+                )
+        if notebook_export and rows is not None:
             try:
-                pulser.close()
-            except (serial.SerialException, OSError) as exc:
-                cleanup_errors.append(f"closing pulser: {exc}")
-        if device is not None:
-            # The off and stop writes are best-effort software requests, not a
-            # guarantee that hardware has shut down if communication failed.
-            if start_requested:
-                try:
-                    device.write(bytes([65, 0]))
-                    device.flush()
-                except (serial.SerialException, OSError) as exc:
-                    cleanup_errors.append(f"turning off Ambit light: {exc}")
-            try:
-                device.write(b"E\n")
-                device.flush()
-                # Use a fresh event so a user cancellation does not prevent
-                # waiting for the device's stop acknowledgement.
-                if start_requested:
-                    _wait_for(device, "Stop", threading.Event())
-            except (serial.SerialException, OSError, TimeoutError) as exc:
-                cleanup_errors.append(f"stopping Ambit: {exc}")
-            try:
-                device.close()
-            except (serial.SerialException, OSError) as exc:
-                cleanup_errors.append(f"closing Ambit: {exc}")
-            # Report cleanup failures as well as the original error; otherwise
-            # propagate the original stop or failure after closing the device.
-        export_error = None
-        if notebook_file is not None:
-            try:
-                with notebook_file:
-                    _export_notebook_csv(output_path, notebook_file)
-            except (OSError, UnicodeError, ValueError, TypeError, OverflowError, ImportError, csv.Error) as exc:
-                export_error = exc
-        if cleanup_errors:
-            details = "; ".join(cleanup_errors)
-            if export_error is not None:
-                details += f"; notebook CSV export failed: {export_error}"
-            raise RuntimeError(f"Ambit cleanup failed ({details}). Original error: {primary_error}") from primary_error
-        if export_error is not None:
-            raise RuntimeError(
-                f"Notebook CSV export failed: {export_error}. Original error: {primary_error}"
-            ) from export_error
-    if primary_error is not None:
-        raise primary_error
+                _export_notebook_csv(paths["csv"], paths["notebook"])
+            except (OSError, csv.Error, UnicodeError, ValueError) as exc:
+                problems.append(f"The notebook CSV could not be written ({exc}).")
+        counts = (
+            rows.counts
+            if rows is not None
+            else {"rows": 0, "flagged": 0, "missed": 0, "late": 0}
+        )
+        metadata.update(counts)
+        metadata.update(
+            status=status,
+            end_reason=reason,
+            run_ended_utc=_utc_now(),
+            problems=list(problems),
+        )
+        try:
+            _write_metadata(paths["metadata"], metadata)
+        except (OSError, ValueError) as exc:
+            problems.append(
+                f"The metadata file could not be updated ({exc}); it may still say 'running'."
+            )
+    return RunOutcome(
+        status,
+        reason,
+        _summary(status, cause, problems, counts, paths, notebook_export),
+        status not in ("completed", "stopped_by_user") or bool(problems),
+        metadata,
+    )
+
+
+def _summary(status, cause, problems, counts, paths, notebook_export):
+    saved = f"{counts['rows']} readings saved to {paths['csv']}"
+    details = [
+        f"{counts[key]} {key}" for key in ("flagged", "late", "missed") if counts[key]
+    ]
+    if details:
+        saved += f" ({', '.join(details)})"
+    if status == "completed":
+        parts = [f"Completed. {saved}."]
+    elif status == "stopped_by_user":
+        parts = [f"Stopped. {saved}."]
+    else:
+        parts = [cause, f"{saved}."]
+    if notebook_export and status != "failed":
+        parts.append(f"Notebook CSV: {paths['notebook']}")
+    if problems:
+        parts.append("Also: " + " ".join(problems))
+    return "\n".join(part for part in parts if part)
