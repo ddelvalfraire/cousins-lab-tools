@@ -258,6 +258,14 @@ def test_q16_boot_banner_names_the_build(tmp_path):
     assert bench.metadata()["firmware"] == "0.0.6"
 
 
+def test_q16_boot_banner_during_a_hello_attempt_names_the_build(tmp_path):
+    bench = Bench(tmp_path, AmbitFaults(reboot_at=0.5))
+    outcome = bench.run(readings(1))
+    assert outcome.status == "completed", outcome.message
+    assert len(bench.events("wake_attempt")) == 2, "the reboot lands in hello attempt 1"
+    assert bench.metadata()["firmware"] == "0.0.6"
+
+
 def test_q18_dropped_trigger_is_missed_then_silence_ends_the_run(tmp_path):
     bench = Bench(tmp_path, AmbitFaults(drop_trigger={4}, silent_from_trigger=8))
     outcome = bench.run(readings(10, 0.5))

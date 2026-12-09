@@ -377,6 +377,9 @@ class AmbitSession(_Device):
                 quiet_since = self.clock.now()
             elif self.clock.now() - quiet_since >= 1.0:
                 break
+        for event in self._events:
+            if isinstance(event, FirmwareBanner):
+                self._banner = event.version
         self._events.clear()
 
     def start(self):
