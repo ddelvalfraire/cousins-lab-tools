@@ -172,3 +172,22 @@ def test_q42_app_csv_with_a_missed_reading_gives_a_baseline(tmp_path):
     mean, count = ambit_controller.baseline_mean(bench.paths["csv"])
     assert count == 9
     assert mean == statistics.fmean(bench.ambit.signals)
+
+
+def test_offset_kept_when_its_metadata_cannot_be_written(tmp_path, monkeypatch):
+    write = ambit_controller._write_metadata
+
+    def fail_on_offset_result(path, metadata):
+        if "offset_result" in metadata:
+            raise OSError("disk full")
+        write(path, metadata)
+
+    monkeypatch.setattr(ambit_controller, "_write_metadata", fail_on_offset_result)
+    bench = blank_bench(tmp_path)
+    outcome = measure(bench)
+    assert outcome.offset == round(statistics.fmean(bench.ambit.signals), 2)
+    assert outcome.is_error
+    assert "The offset was not added to the metadata file (disk full)." in (
+        outcome.message
+    )
+    assert bench.metadata()["status"] == "completed"
