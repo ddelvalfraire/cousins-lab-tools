@@ -510,7 +510,6 @@ class AmbitSession(_Device):
             if isinstance(event, Temperature):
                 temperature = event
         window_end = self.clock.now() + SAME_BATCH_WINDOW_S
-        self._miss_temp_ms = temperature.t_ms
         while (event := self._next_event(window_end)) is not None:
             event = self._observe(event)
             if self.ended is not None:
@@ -520,6 +519,10 @@ class AmbitSession(_Device):
                 if fresh and event.t_ms <= temperature.t_ms + SAME_BATCH_DEVICE_MS:
                     return self._accept(event, sent_at, late=True)  # case 2: same batch
                 self._stale(event)
+        # Only a miss leaves a reply that may still arrive. After a case 2
+        # reading the next G can go out at once, and its reply would land
+        # within 200 ms of this temperature line.
+        self._miss_temp_ms = temperature.t_ms
         self.log.event(self.log_name, "missed")
         return Missed(sent_at)  # case 3: the G was lost
 

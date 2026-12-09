@@ -350,6 +350,21 @@ def test_q28_trigger_and_liveness_check_in_one_batch(tmp_path):
     assert_rows_match_device(bench, rows)
 
 
+@pytest.mark.parametrize("interval", [0.05, 0.1, 0.5])
+def test_q28_short_interval_keeps_the_reading_after_a_same_batch_reply(
+    tmp_path, interval
+):
+    # The late reply takes longer than the interval, so trigger 6 goes out at
+    # once and its reply is measured within 200 ms of the temperature line.
+    bench = Bench(tmp_path, AmbitFaults(delay_trigger={5: 0.6}))
+    outcome = bench.run(readings(10, interval))
+    rows = bench.rows()
+    assert outcome.status == "completed", outcome.message
+    assert [flags(row) for row in rows] == [[]] * 4 + [["late"]] + [[]] * 5
+    assert [int(row["T_ms"]) for row in rows] == [t for t, _ in bench.ambit.measured]
+    assert not bench.events("stale")
+
+
 def test_q29_slow_temperature_reply_still_proves_liveness(tmp_path):
     bench = Bench(tmp_path, AmbitFaults(drop_trigger={3}, temperature_s={1: 2.0}))
     outcome = bench.run(readings(6, 0.5))
