@@ -16,7 +16,7 @@ from PyQt5 import QtCore, QtTest, QtWidgets
 
 from Code.Module_Main_1_3.Application.mainUI import ambit_controller, ambit_ui
 from Code.Module_Main_1_3.Application.mainUI.ambit_session import MonotonicClock
-from tools.ambit_sim import AmbitFaults, AmbitModel, PulserModel, SimPorts
+from tools.ambit_sim import AmbitFaults, AmbitModel, PulserModel, SimPorts, SimSerial
 from tools.ambit_sim.pulser_model import PulserFaults
 
 RUN = [["A", "R", 100], ["M", 400, 0.1, 0], ["A", "R", 0]]
@@ -297,6 +297,47 @@ def test_q20_dialog_unlocks_when_a_run_stuck_past_the_close_limit_ends(
     wait_until(app, sim.dialog.start_button.isEnabled, 5)
     assert all(widget.isEnabled() for widget in sim.dialog._config_widgets)
     assert not ambit_ui._unfinished
+
+
+def test_q20_app_exit_lets_an_abandoned_run_turn_off_the_lights_and_record_its_end(
+    app, bench, monkeypatch
+):
+    sim = bench()
+    sim.start()
+    wait_until(app, lambda: sim.pulser.lit(4), 10)
+    original_close = SimSerial.close
+
+    def slow_close(self):
+        time.sleep(1.0)  # a USB serial port on Windows can take this long
+        original_close(self)
+
+    monkeypatch.setattr(SimSerial, "close", slow_close)
+    assert not sim.dialog.stop_and_wait(limit_ms=100)
+    assert sim.metadata()["status"] == "running"
+
+    assert ambit_ui.finish_unfinished(limit_ms=10000)
+    assert not sim.pulser.lit(4)
+    assert sim.metadata()["status"] == "stopped_by_user"
+
+
+def test_q20_app_exit_gives_up_on_a_run_that_never_ends(app, bench, monkeypatch):
+    release = threading.Event()
+
+    def stuck_run(_port, _protocol, _offset, path, *_args, **_kwargs):
+        assert release.wait(10)
+        return ambit_controller.RunOutcome(
+            "stopped_by_user", "user", f"Stopped. Saved to {path}.", False, {}
+        )
+
+    monkeypatch.setattr(ambit_ui, "run_protocol", stuck_run)
+    sim = bench()
+    sim.start()
+    assert not sim.dialog.stop_and_wait(limit_ms=100)
+    started = time.monotonic()
+    assert not ambit_ui.finish_unfinished(limit_ms=300)
+    assert time.monotonic() - started < 2
+    release.set()
+    assert ambit_ui.finish_unfinished(limit_ms=5000)
 
 
 def test_q25_light_test_reports_each_channel(app, bench, tmp_path, no_popups):

@@ -249,6 +249,35 @@ def test_q11_pulser_silent_mid_run_is_still_told_to_turn_off(tmp_path):
     assert not bench.pulser.lit(4)
 
 
+def test_q11_lights_go_off_before_any_port_closes(tmp_path):
+    # Closing a USB serial port can take seconds on Windows; an app that quits
+    # meanwhile must not leave a light on.
+    bench = Bench(tmp_path, with_pulser=True)
+    lit_when_closed = []
+    open_port = bench.ports.open_port
+
+    def watching_close(name, role):
+        handle = open_port(name, role)
+        close = handle.close
+
+        def recorded_close():
+            lit_when_closed.append((name, bench.pulser.lit(4)))
+            close()
+
+        handle.close = recorded_close
+        return handle
+
+    bench.ports.open_port = watching_close
+
+    def stop(count):
+        if count == 2:
+            bench.stopped.set()
+
+    outcome = bench.run([["A", "R", 100], ["M", 5, 0.1, 0]], on_measurement=stop)
+    assert outcome.status == "stopped_by_user", outcome.message
+    assert lit_when_closed == [(AMBIT_PORT, False), (PULSER_PORT, False)]
+
+
 def test_q11_silent_pulser_is_named_with_its_port(tmp_path):
     bench = Bench(tmp_path, pulser_faults=PulserFaults(no_reply=True))
     outcome = bench.run([["A", "R", 100], ["M", 2, 0.1, 0]])

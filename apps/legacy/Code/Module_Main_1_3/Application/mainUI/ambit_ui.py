@@ -27,10 +27,28 @@ from Code.Module_Main_1_3.Application.mainUI.ambit_session import (
 AMBIT_USB_ID = (0x1A86, 0x55D4)  # CH9102F on the Ambit
 PULSER_USB_ID = (0x303A, 0x1001)  # ESP32-S3 native USB on the LED pulser
 CLOSE_LIMIT_MS = 5000
+# Longer than any run's cleanup: each device exchange has a short timeout,
+# but closing a USB serial port can take several seconds on Windows.
+EXIT_LIMIT_MS = 30000
 
 # A worker whose thread outlived the close limit stays referenced here until
 # it finishes, so Qt never destroys a running thread.
 _unfinished = []
+
+
+def finish_unfinished(limit_ms=EXIT_LIMIT_MS):
+    """Before the app exits, wait for runs a closed window stopped waiting for.
+
+    Exiting would kill such a run before it turns the LEDs off and records how
+    it ended. Returns True when none is left running.
+    """
+    timer = QtCore.QElapsedTimer()
+    timer.start()
+    while _unfinished and not timer.hasExpired(limit_ms):
+        # Each thread leaves `_unfinished` through a queued signal.
+        QtCore.QCoreApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
+        QtCore.QThread.msleep(20)
+    return not _unfinished
 
 
 def port_role(info):

@@ -4,7 +4,7 @@
 
 | Field | Value |
 | --- | --- |
-| Revision | 0.5, 2026-12-09 (adds one-button offset measurement: B17, B18, D6, D7, AC16, AC17, Q36 to Q42) |
+| Revision | 0.6, 2026-12-09 (closing Module 2 mid-run: LEDs off before ports close, exit waits for the stop; Q20, Q43) |
 | Decision owner | David Del Val |
 | Status | Accepted by David on 2026-12-09, conditional on an independent review with its findings fixed. The review's two blockers and nine should-fix items are resolved in this revision (see [Approval](#approval)). D1 to D5 are adopted as recommended below. |
 | Evidence | Firmware behavior is read from source (`hjc2023/ambit` at `64b3bf7`, `Jan-IngenHousz-Institute/ambit` at `18ebf07`). Runtime behavior is confirmed by one lab transcript (the client notebook, cell 13 output). The transcript's message format points to hjc firmware 0.0.5 to 0.0.7 (inference); the exact build is unknown. No pulser firmware is available. |
@@ -126,7 +126,7 @@ Non-goals:
 | AC11 | Every run writes a timestamped raw serial transcript next to the CSV. | Q14 |
 | AC12 | All new tests are collected by `pytest` in the `legacy-checks` CI job, and the regression tests fail against the current host code for AC1 to AC9. | Q15 |
 | AC13 | Runs work on hjc and JII firmware, and the metadata records the detected version or `unknown`. | Q16, Q17 |
-| AC14 | Every way a run can be interrupted (window closed, Esc, app closed, app killed, cable pulled, port busy, file write failure) keeps the readings already flushed, leaves a metadata status that says what happened, and leaves both devices usable for the next run. The window stays responsive and closes within 5 s of a confirmed close. | Q19 to Q24, Q31, Q32 |
+| AC14 | Every way a run can be interrupted (window closed, Esc, app closed, app killed, cable pulled, port busy, file write failure) keeps the readings already flushed, leaves a metadata status that says what happened, and leaves both devices usable for the next run. The window stays responsive and closes within 5 s of a confirmed close. | Q19 to Q24, Q31, Q32, Q43 |
 | AC15 | The dialog has a "Test external lights" button that turns each pulser channel on at a low level for 1 s and off again, and shows every byte the pulser sent back. | Q25 |
 | AC16 | One "Measure offset" button measures the offset: it asks for the blank (D6), runs the notebook's offset protocol, fills the offset field with the mean `S`, and shows how many readings it used and how much they varied. The readings are saved like any run. A measurement that fails, is stopped or records no reading leaves the offset field unchanged. The next run's metadata records where its offset came from. | Q36 to Q41 |
 | AC17 | "Calculate offset from baseline CSV" accepts an app CSV with missed readings and averages the recorded ones. | Q42 |
@@ -356,13 +356,13 @@ The current code handles one case: closing either window calls `shutdown()`, whi
 
 Three rules cover every case. **Data is kept as it arrives:** rows and transcript records are flushed per line, and the metadata says `running` until the run ends. **Every start assumes the last run died badly:** it turns the pulser LEDs off and ends any Ambit run still in progress before doing anything else. **One cancellation event reaches every wait:** the worker reads the ports in chunks of at most 50 ms and checks the event between chunks, in startup, triggers, liveness checks, protocol waits, the light test and cleanup alike. While the protocol waits (`W` steps and the gaps between triggers), the worker keeps reading the Ambit, so a `Stop`, `Exit` or `BOOT` ends the run before the next step runs, and it sends the `T` keep-alive every 20 s.
 
-**Closing within 5 s.** After a confirmed close, the dialog sets the event and waits for the worker's `finished` signal in a local event loop with a 5 s timer, so the window stays responsive. The stop path is bounded: Ambit `A0`, `E` and up to 1 s for `Stop`; pulser `LED_OFF,0,` and up to 1 s for `Done`; closing ports; writing metadata. That is about 2.5 s, within the 5 s. If the timer expires anyway (an operating system call that hangs, outside the app's control), the window closes, but the thread and worker objects stay referenced by the application until `finished`, so Qt never destroys a running thread. `stop()` returns the list of cleanup failures, which go into the metadata and the message.
+**Closing within 5 s.** After a confirmed close, the dialog sets the event and waits for the worker's `finished` signal in a local event loop with a 5 s timer, so the window stays responsive. The stop path is bounded: pulser `LED_OFF,0,` and up to 1 s for `Done`; Ambit `A0`, `E` and up to 1 s for `Stop`; closing ports; writing metadata. The LEDs go off first because closing a USB serial port is an operating system call the app cannot bound: on the Windows test VM each close took about 5 s. If the timer expires, the window closes, but the thread and worker objects stay referenced by the application until `finished`, so Qt never destroys a running thread. When Module 2 quits, it waits up to 30 s more for such a run to finish, so the run still turns the LEDs off and records how it ended; the process may outlive its window by that long. `stop()` returns the list of cleanup failures, which go into the metadata and the message.
 
 | Interruption | What happens to the devices without the host | Host behavior |
 | --- | --- | --- |
 | User closes the Ambit window | n/a | Confirm (D2). On Yes, the clean stop path runs, with a 5 s limit, then the window closes. |
 | User presses Esc | n/a | Same as closing. Today Esc hides the dialog without `closeEvent`, so the run would continue invisibly (inference from `QDialog.reject`). |
-| User closes Module 2 | n/a | Same confirm. On Yes, stop with a 5 s limit, then quit even if a device did not answer. |
+| User closes Module 2 | n/a | Same confirm. On Yes, stop with a 5 s limit and close the window. The process exits once the run has stopped, or after 30 s more even if a device did not answer. |
 | App crashes, is killed, or the PC loses power | The Ambit ends its own run 30 s after the last `G` and turns its light off (`PAM.cpp:631-635,732-733`). The pulser keeps its LEDs on (inference; no firmware). | Nothing can run. The rows so far are on disk and the metadata still says `running`, which marks the run as interrupted. The next start cleans up the devices. |
 | Ambit USB cable pulled, or the PC sleeps | Same as a crash. | pyserial raises on the next read or write. The run ends with reason `port_lost`; the pulser LEDs are turned off if the pulser is still reachable. |
 | Pulser cable pulled, or the pulser resets, during a run | Unknown light state. | The run ends with reason `pulser_lost` (pulser contract step 5). The Ambit is stopped normally. |
@@ -462,7 +462,7 @@ Expected results come first; the Q15 results are recorded below because they gat
 | Q17 | Sim as JII, glued `Extra 4 byte in FIFOT:...` at reading 9 | Run 15 readings | 15 rows; row 9 flagged | `J src/PAM.cpp:2312-2315` |
 | Q18 | Sim drops trigger 4, then stops answering entirely from reading 8 | Run | Trigger 4: liveness check answered, row recorded `missed`, run continues. Reading 8: no temperature reply within 2.5 s, run ends `no_response`, rows kept | `PAM.cpp:655-661,682-695` |
 | Q19 | Run in progress | Close the Ambit window; answer No, then repeat and answer Yes | No: run continues. Yes: devices get `A0`, `E`, `LED_OFF,0`; status `stopped_by_user`; window closes within 5 s | D2 |
-| Q20 | Run in progress; sim set to ignore everything | Close Module 2, answer Yes | App exits within 5 s; metadata says cleanup failed | Interruptions table |
+| Q20 | Run in progress; sim set to ignore everything | Close Module 2, answer Yes | Window closes within 5 s; the process exits once cleanup ends; metadata says cleanup failed | Interruptions table |
 | Q21 | Run in progress | Press Esc | Same confirm as Q19 | Interruptions table |
 | Q22 | Sim left mid-run (host process killed) | Start a new run within 30 s | Host sends `E`, sees `Stop`, then starts normally | `PAM.cpp:645-647,735` |
 | Q23 | Sim port raises `SerialException` mid-run | Run | Status `device_ended`, reason `port_lost`; rows kept; pulser `LED_OFF,0` sent | Interruptions table |
@@ -484,6 +484,7 @@ Expected results come first; the Q15 results are recorded below because they gat
 | Q40 | Offset measured, then a run started; then the field edited and another run started | Inspect both runs' metadata | First: `offset_source.type` `measured` with the offset CSV; second: `entered` | AC16 |
 | Q41 | Offset measurement in progress | Close the window, answer Yes | Same as Q19: stops within 5 s; field unchanged | AC14, AC16 |
 | Q42 | App CSV with one `missed` row | "Calculate offset from baseline CSV" | Mean of the recorded `S` values; the count excludes the missed row | B18 |
+| Q43 | Run in progress with a light on; closing a port takes seconds | Close Module 2, answer Yes | LEDs are off before any port closes; metadata says `stopped_by_user`; the process exits after the stop | AC14 |
 | Q34 | Lab unit and pulser, with a person watching | Press "Test external lights", then run one external-light protocol | The person confirms red and blue light up and go dark; the transcript is saved | Lab acceptance (human) |
 
 ### Q15 results
@@ -521,7 +522,7 @@ Bug coverage. Every bug has at least one scenario, and the regression scenarios 
 | B8 | AC9 | Q12 |
 | B9, B10, B11 | AC8, AC15 | Q10, Q11, Q25, Q34 |
 | B12 | AC10 | Q13 |
-| B13 | AC14 | Q19, Q20, Q21 |
+| B13 | AC14 | Q19, Q20, Q21, Q43 |
 | B14 | AC14 | Q22, Q32 |
 | B15 | AC13 | Q27 |
 | B16 | AC12 | Q15, plus the CI run listing the new tests |
@@ -567,5 +568,6 @@ The metadata JSON summarizes `status`, `end_reason`, `firmware`, `rows`, `flagge
 | 0.3 | Independent review (notes kept outside the repo) | Two blockers, nine should-fix items, two nits; all adopted in 0.3: trigger resolution by firmware batch order and device time, pulser loss ends the run, notebook framing, acknowledgment boundaries, bounded close, startup phases, 2.5 s liveness timeout, durability scope, notebook export, `Exit` and waits, QA mapping. TCP transport and replay deferred, as recommended. | Satisfies the condition on 0.2 |
 | 0.4 | David | Not separately approved | Records the implementation of 0.3 and the Q15 results; no change of contract. |
 | 0.5 | David | Chat, 2026-12-09: "Okay, I'm aligned. Go ahead and take care of all of it." | One-button offset (D6, D7, AC16, AC17), built locally with tests and a demo. D6 is provisional until the client confirms the blank. |
+| 0.6 | David | Chat, 2026-12-09: "Keep it up to test the next prerelease make the fixes" | Fixes the Windows test finding: closing Module 2 mid-run left the red LED on and the metadata at `running`. |
 
 Residual risks accepted with this revision: a stale pulser `Done` could arrive more than 500 ms after the startup acknowledgment it belongs to (no data bounds the pulser's reply time); the pulser's behavior is inferred from the notebook alone, and the simulator shares the host's reading of the firmware until lab transcripts replay against it.

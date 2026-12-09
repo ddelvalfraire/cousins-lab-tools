@@ -210,6 +210,10 @@ class _Device:
         except (serial.SerialException, OSError) as exc:
             raise _PortLost(str(exc)) from exc
 
+    def close_port(self):
+        """Close the port without talking to the device. Never raises; returns failure messages."""
+        return self._close_port()
+
     def _close_port(self):
         if self.port is None:
             return []
@@ -709,6 +713,10 @@ class PulserSession(_Device):
 
     def close(self):
         """Turn every LED off and close the port. Never raises; returns failure messages."""
+        return self.lights_off() + self.close_port()
+
+    def lights_off(self):
+        """Turn every LED off and leave the port open. Never raises; returns failure messages."""
         failures = []
         if self.port is None:
             return failures
@@ -728,7 +736,7 @@ class PulserSession(_Device):
             failures.append(
                 f"Could not turn off the LED pulser on {self.port_name} ({exc}). Check that the lights are off."
             )
-        return failures + self._close_port()
+        return failures
 
 
 def run_light_test(open_port, port_name, clock, log, cancel, report):

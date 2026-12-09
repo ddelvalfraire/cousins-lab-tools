@@ -480,7 +480,11 @@ def run_protocol(
         traceback.print_exc(file=sys.stderr)
         status, reason, cause = "failed", "internal_error", f"Unexpected error: {exc}"
     finally:
-        # Each cleanup step runs even if an earlier one failed.
+        # Each cleanup step runs even if an earlier one failed. The LEDs go
+        # off before any port closes: closing a USB serial port can take
+        # seconds, and an app that is quitting may not wait that long.
+        if pulser is not None:
+            problems += pulser.lights_off()
         if ambit is not None:
             # Recorded even when startup failed after hello, for diagnosis.
             if ambit.firmware is not None:
@@ -489,7 +493,7 @@ def run_protocol(
                 )
             problems += ambit.stop()
         if pulser is not None:
-            problems += pulser.close()
+            problems += pulser.close_port()
         if output is not None:
             try:
                 output.close()

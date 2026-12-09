@@ -8,6 +8,7 @@ from PyQt5 import QtCore
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import QApplication, QSplashScreen
 
+from Code.Module_Main_1_3.Application.mainUI import ambit_ui
 from Code.Module_Main_1_3.Application.mainUI.module2 import LabViewModule2
 
 # Configure logging
@@ -73,6 +74,7 @@ def main():
     splash.finish(labView)  # Close splash screen when main window is ready
 
     app.exec_()
+    ambit_ui.finish_unfinished()
 
 
 if __name__ == "__main__":
