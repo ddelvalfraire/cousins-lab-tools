@@ -2693,11 +2693,12 @@ class LabViewModule1(QtWidgets.QMainWindow):
         self.o2VelocityConcentrationData = {}
         self.co2VelocityConcentrationData = {}
 
-        # Initialize O2 and CO2 Calibrations
-        self.o2Calibration = 0
-        self.co2BufferCalibration = 0
-        self.co2HCLCalibration = 0
-        self.biCarbCo2Ratio = 0
+        # Kept calibration boxes stay filled, so the values read from them must stay too.
+        if not keepCals:
+            self.o2Calibration = 0
+            self.co2BufferCalibration = 0
+            self.co2HCLCalibration = 0
+            self.biCarbCo2Ratio = 0
 
         # Initialize CO2 and O2 Blank values
         self.co2Blank = 0
