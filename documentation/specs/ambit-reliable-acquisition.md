@@ -4,7 +4,7 @@
 
 | Field | Value |
 | --- | --- |
-| Revision | 0.4, 2026-12-09 (records the implementation: Q15 results, Q35, the keep-alive fix and the contracts as built) |
+| Revision | 0.5, 2026-12-09 (adds one-button offset measurement: B17, B18, D6, D7, AC16, AC17, Q36 to Q42) |
 | Decision owner | David Del Val |
 | Status | Accepted by David on 2026-12-09, conditional on an independent review with its findings fixed. The review's two blockers and nine should-fix items are resolved in this revision (see [Approval](#approval)). D1 to D5 are adopted as recommended below. |
 | Evidence | Firmware behavior is read from source (`hjc2023/ambit` at `64b3bf7`, `Jan-IngenHousz-Institute/ambit` at `18ebf07`). Runtime behavior is confirmed by one lab transcript (the client notebook, cell 13 output). The transcript's message format points to hjc firmware 0.0.5 to 0.0.7 (inference); the exact build is unknown. No pulser firmware is available. |
@@ -22,6 +22,8 @@
 | D3 | Protocol waits of 30 s or more trip the firmware watchdog. Keep the run alive with `T` or reject such protocols? | Keep alive with `T` every 20 s. | AC7 |
 | D4 | Where does the per-reading warning flag go? | A `flags` column in the app CSV; notebook-format export unchanged, counts in metadata. | AC1 |
 | D5 | A `hello` reply that has `NEW` and `Ready` but no known version form. | Run with the tolerant parser, record `unknown` and the raw reply. | AC13 |
+| D6 | What does the offset button ask the user before measuring? | Ask them to put the blank (no chlorophyll) in front of the Ambit, as the notebook's offset procedure says. Drop the prompt if the client says nothing changes between the offset and the sample. | AC16 |
+| D7 | Does the offset measurement drive the LED pulser? | No. The notebook's offset protocol has no external-light steps, and a pulser that does not answer (failure 3) must not block the offset. | AC16 |
 
 ## Contents
 
@@ -38,6 +40,7 @@
   - [Startup and wake](#startup-and-wake)
   - [Run states](#run-states)
   - [LED pulser contract](#led-pulser-contract)
+  - [Offset measurement](#offset-measurement)
   - [Ports, files and errors](#ports-files-and-errors)
   - [Interruptions and recovery](#interruptions-and-recovery)
   - [Modules and interfaces](#modules-and-interfaces)
@@ -56,6 +59,7 @@ Researchers run measurement protocols on the Ambit from Module 2's "Ambit acquis
 2. A run refused to start with "Metadata file already exists".
 3. The external lights never turned on. Cleanup then failed with "Timed out waiting for an Ambit response" while turning off the external LEDs, which is the pulser, not the Ambit.
 4. The port lists showed duplicate, unlabeled entries (`COM4, COM12, COM1, COM13, COM4`).
+5. Measuring the signal offset takes a whole separate run. The researcher runs the offset protocol, saves it, finds the file again, and copies the mean into the real run (reported by the client).
 
 ### Known bugs
 
@@ -79,6 +83,8 @@ Every bug this work fixes. Line numbers are in `apps/legacy/Code/Module_Main_1_3
 | B14 | After a crash the pulser LEDs stay on and the Ambit may still be mid-run; the next start does not clean up. | `ambit_controller.py:290-303` | Unknown |
 | B15 | The notebook-format export drops negative values (`isdecimal`). JII firmware prints signed `F` and `B`. | `ambit_controller.py:223-226` | No |
 | B16 | The Ambit tests never run in CI (`testpaths = tests`), and their fake device never sends warnings, temperature lines, idle bytes or delays. | `apps/legacy/pytest.ini`; `testing/test_ambit.py` | n/a |
+| B17 | The offset needs its own run: choose a file name, run `signal_offset_protocol.json`, pick that CSV with "Calculate offset from baseline CSV", and confirm. The notebook does the same by hand: run the protocol, print `data['S'].mean()`, paste it into `OFFSET`. | `ambit_ui.py` `calculate_baseline`; notebook cells 8, 13 (`OFFSET = 815.52`) and 14 | Yes (failure 5) |
+| B18 | "Calculate offset from baseline CSV" rejects an app CSV that has a missed reading, because the missed row has an empty `S`. Introduced by the missed-row format (D4), found while designing AC16. | `baseline_mean` in `ambit_controller.py` | No (new) |
 
 **About the external lights.** Without the pulser firmware or a capture of its replies, the cause of failure 3 cannot be proven from here. What is known: the timeout occurred on `LED_OFF,0`, the first command the app sends, so no light command was ever confirmed. B9 and B10 are the differences between the app and the notebook that would produce exactly this error, and both are fixed here by matching the notebook. Even the notebook is no proof that the pulser answers `Done`: it ignores the result of its on and off commands, and the saved output contains no pulser reply. The other possibilities are a hardware fault, which the lab reported, and a pulser reset on port open. The transcript (AC11) and the light test (AC15) narrow it down on the next lab visit; only a person watching the lights can confirm they work (Q34).
 
@@ -122,6 +128,8 @@ Non-goals:
 | AC13 | Runs work on hjc and JII firmware, and the metadata records the detected version or `unknown`. | Q16, Q17 |
 | AC14 | Every way a run can be interrupted (window closed, Esc, app closed, app killed, cable pulled, port busy, file write failure) keeps the readings already flushed, leaves a metadata status that says what happened, and leaves both devices usable for the next run. The window stays responsive and closes within 5 s of a confirmed close. | Q19 to Q24, Q31, Q32 |
 | AC15 | The dialog has a "Test external lights" button that turns each pulser channel on at a low level for 1 s and off again, and shows every byte the pulser sent back. | Q25 |
+| AC16 | One "Measure offset" button measures the offset: it asks for the blank (D6), runs the notebook's offset protocol, fills the offset field with the mean `S`, and shows how many readings it used and how much they varied. The readings are saved like any run. A measurement that fails, is stopped or records no reading leaves the offset field unchanged. The next run's metadata records where its offset came from. | Q36 to Q41 |
+| AC17 | "Calculate offset from baseline CSV" accepts an app CSV with missed readings and averages the recorded ones. | Q42 |
 
 ## Blast radius
 
@@ -133,6 +141,7 @@ Directions: the dialog and `module2.py` call the host code; the host code consum
 | App CSV columns | Researchers' analysis scripts | Adds a trailing `flags` column (D4). A missed reading is a row with the host timestamp, the light settings, empty measurement fields and `flags` = `missed`. Readers that select columns by name are unaffected; readers that assume a fixed column count, or a number in every `S` cell, break. | Inferred; no in-repo reader found |
 | Notebook-format CSV | Notebook analysis workflow | Same columns. Missed readings are left out, as the notebook leaves out a failed trigger. Values come from the tolerant parser, so a glued `Extra` prefix no longer hides the `T` field and negative numbers survive. | `ambit_controller.py:206-231` |
 | Metadata JSON | Researchers | Adds `status`, `end_reason`, `firmware`, counts of flagged and missed readings. | n/a |
+| `run_protocol(...)` keyword `offset_source` | `AmbitWorker` | New optional keyword; metadata gains `offset_source`. Calls without it record `{"type": "entered"}`. | Only caller, by search |
 | Port combo values | Users with remembered port text | Items show labels; the port path is in `itemData`. | `ambit_ui.py:157-175` |
 | Tests and CI | `legacy-checks` job | New tests under `apps/legacy/tests`. `testing/test_ambit.py` is outside `testpaths` and never ran in CI; it is replaced. | `apps/legacy/pytest.ini` |
 | PyInstaller build | Windows bundle | No new runtime dependency. The simulator lives in `tools/` and is not bundled. | `LabView_modules.spec:26` |
@@ -318,6 +327,22 @@ Because the notebook is the only host known to have driven this pulser, the sess
 
 **Light test (AC15).** A "Test external lights" button runs the startup sequence, then for each of channels 4 and 2: `DAC,<ch>,40`, `LED_ON,<ch>`, 1 s, `LED_OFF,<ch>`. The intensity 40 is in the notebook's "<50 no limit" exposure band (notebook cell 6). The dialog shows each command, its result, and the raw bytes received, and the full exchange goes into a transcript file. A `Done` proves only that the pulser answered. It cannot tell a dark LED from a wrong channel or a missing cable, so whether the lights work is decided by a person watching them (Q34).
 
+### Offset measurement
+
+The offset is the signal the Ambit reads with nothing fluorescent in front of it. The plot and the `fluorescence` column use `(S - offset) / R`, so a wrong offset skews every reading of the run. Facts from the notebook: cell 8 defines `signal_offset_protocol = [['M', 50, .1, 0]]` with the comment "Put no chlorophyll, measure the baseline, and substract if from latter measurements"; cell 14 prints `data['S'].mean()`; cell 13 then hard-codes `OFFSET = 815.52`. What the lab physically puts in front of the Ambit for the blank, and how long an offset stays valid, are unknown until the client confirms.
+
+**Flow.** "Measure offset" sits next to the offset field.
+
+1. The dialog checks that an Ambit port is selected, then asks: "Put the blank (no chlorophyll) in front of the Ambit, then click OK." Cancel does nothing and opens no port.
+2. A worker runs `OFFSET_PROTOCOL = [["M", 50, 0.1, 0]]`, the notebook's protocol, held in code so it does not depend on the protocol files being shipped. A test keeps it equal to `protocols/signal_offset_protocol.json`. It goes through `run_protocol` with offset 0, so wake, warnings, late and missed replies, stop and close behave exactly as in a run. The pulser is not used (D7).
+3. The readings are saved as a normal file family named `ambit_offset_<YYYYMMDD-HHMMSS>.csv` in the dialog's default folder, with no save dialog.
+4. On `completed` with at least one recorded `S`, the offset is the mean of the recorded `S` values; missed rows are skipped. The field is filled with it to two decimals, and the status line reads, for example, "Offset 815.52 from 50 readings (standard deviation 11.8, range 790 to 842). Saved to ...". Missed readings are counted in the message. The metadata of the offset run gains `offset_result` with the same numbers.
+5. Any other outcome leaves the field unchanged and shows the run's message, as a failed run does.
+
+No minimum reading count or maximum spread is enforced: there is no lab data to set one, so the numbers are shown and the researcher judges them.
+
+**Provenance.** The next run's metadata gets `offset_source`: `{"type": "measured", "csv": ..., "readings": n, "std": ...}` after the button, `{"type": "baseline_csv", "csv": ...}` after "Calculate offset from baseline CSV", or `{"type": "entered"}` once the user types in the field.
+
 ### Ports, files and errors
 
 - **Ports.** The dialog lists each `comports()` device path once. Labels show role and serial number: `Ambit (SER 554C028876) - COM4`, `LED pulser - COM3`, or the description for anything else. The path is stored in `itemData`. The last-used Ambit and pulser are remembered by USB serial number while the dialog is open, so a renumbered COM port is still preselected when the list is refreshed. The memory is not saved between app sessions.
@@ -403,6 +428,7 @@ Test seams: `SerialLike` and `Clock`. Production passes pyserial and `time.monot
 `apps/legacy/tools/ambit_sim/`, Python, no dependencies beyond pyserial. Not bundled into the Windows build.
 
 - **Models.** `AmbitModel` and `PulserModel` are deterministic state machines: `feed(bytes, now)` and `read_ready(now)` exchange timed bytes. Each Ambit rule carries a comment citing the firmware line it reproduces, including batch handling (`PAM.cpp:640-667`), so a `G` and a `T` in one batch print the temperature first. Three variants: `hjc-0.0.4` (glued `Extra`, signed F/B), `hjc-0.0.5` (sleeps, `[E]` lines, unsigned F/B) and `jii-1.4` (never sleeps on text, glued `Extra`, `FW:` in `hello`).
+- **Sample.** The Ambit model holds a `sample`, `leaf` or `blank`. A blank reads only the dark signal, about 815 counts (the notebook's `OFFSET`), so an offset measurement gives a realistic value. The model records every `S` it prints, as the oracle.
 - **Faults.** Configurable per run: random per-write transit jitter (seeded); a reply held back before it reaches the host; `[E] Extra` at reading k; `NOT ENOUGH IN FIFO` at reading k; `R:0` at reading k; reboot at time t; reply delay at reading k; a trigger delayed in transit (so it shares a batch with the next byte); dropped trigger; slow temperature read; asleep at start; dropped wake characters; idle `0x85` bytes; unknown lines; device silent from time t; left mid-run by a previous host. Pulser: `Done` with or without a line ending, required framing (`\n\n` or `\n`), silent for t after open, port lost from time t, delayed acknowledgment.
 - **Transports.** `SimSerial` implements `SerialLike` over a model. On the virtual clock, tests run a 60 s protocol in milliseconds. On the real clock, `tools/ambit_sim/demo.py` passes the simulated ports to the real dialog through its `open_port`, `clock` and `comports` constructor arguments, for manual checks and demos. Production code paths never import the simulator.
 - **Recorded fixture.** The notebook's saved output (cell 13) is checked in as bytes and fed to the host parser, an oracle that does not come from the simulator.
@@ -451,6 +477,13 @@ Expected results come first; the Q15 results are recorded below because they gat
 | Q32 | Run in a subprocess on the simulator; kill it after 5 readings | Start a new run in a fresh process | The first CSV has its flushed rows and metadata `running`; the new run ends the orphaned simulated run and starts | Interruptions table |
 | Q33 | Notebook cell 13 output, checked in as bytes | Feed it to the host parser | 15 measurements, one flagged `extra_fifo:4` (the reading at `T:40558`), one `Stop` | Notebook cell 13 |
 | Q35 | Sim misses trigger 5, then delivers its reply 450 ms late, after trigger 6 was sent | Run 10 readings | Row 5 `missed`; row 6 has trigger 6's device time; the late line is logged `stale` | Stale guard ([Run states](#run-states)) |
+| Q36 | Sim with a blank sample | Click "Measure offset", answer OK | Field shows the mean of the `S` values the sim printed, to two decimals; the offset CSV, metadata (`offset_result`) and transcript exist | Notebook cells 8 and 14 |
+| Q37 | Any | Click "Measure offset" and answer Cancel; click it with no Ambit port | No port opened, field unchanged | AC16 |
+| Q38 | Sim prints `NOT ENOUGH IN FIFO` at reading 10 of the offset run | Measure | Field unchanged; the message names the Ambit; the rows so far are kept | AC16, AC4 |
+| Q39 | Sim drops trigger 7 and prints `[E] Extra` before reading 20 | Measure | Completes; offset is the mean of the 49 recorded `S` values; message says 1 missed | AC16, AC1, AC6 |
+| Q40 | Offset measured, then a run started; then the field edited and another run started | Inspect both runs' metadata | First: `offset_source.type` `measured` with the offset CSV; second: `entered` | AC16 |
+| Q41 | Offset measurement in progress | Close the window, answer Yes | Same as Q19: stops within 5 s; field unchanged | AC14, AC16 |
+| Q42 | App CSV with one `missed` row | "Calculate offset from baseline CSV" | Mean of the recorded `S` values; the count excludes the missed row | B18 |
 | Q34 | Lab unit and pulser, with a person watching | Press "Test external lights", then run one external-light protocol | The person confirms red and blue light up and go dark; the transcript is saved | Lab acceptance (human) |
 
 ### Q15 results
@@ -492,6 +525,8 @@ Bug coverage. Every bug has at least one scenario, and the regression scenarios 
 | B14 | AC14 | Q22, Q32 |
 | B15 | AC13 | Q27 |
 | B16 | AC12 | Q15, plus the CI run listing the new tests |
+| B17 | AC16 | Q36 to Q41 |
+| B18 | AC17 | Q42 |
 
 ## Reliability objectives
 
@@ -530,5 +565,7 @@ The metadata JSON summarizes `status`, `end_reason`, `firmware`, `rows`, `flagge
 | 0.1 | David | Chat, 2026-12-09: "The rest of your recommendations are good" | D1, D3, D4, D5 as recommended. D2 replaced by the close confirmation. |
 | 0.2 | David | Chat, 2026-12-09: "this engineering spec looks good to me" | Implementation, after the review findings are fixed. D2 was not answered separately; it follows the recommendation. |
 | 0.3 | Independent review (notes kept outside the repo) | Two blockers, nine should-fix items, two nits; all adopted in 0.3: trigger resolution by firmware batch order and device time, pulser loss ends the run, notebook framing, acknowledgment boundaries, bounded close, startup phases, 2.5 s liveness timeout, durability scope, notebook export, `Exit` and waits, QA mapping. TCP transport and replay deferred, as recommended. | Satisfies the condition on 0.2 |
+| 0.4 | David | Not separately approved | Records the implementation of 0.3 and the Q15 results; no change of contract. |
+| 0.5 | David | Chat, 2026-12-09: "Okay, I'm aligned. Go ahead and take care of all of it." | One-button offset (D6, D7, AC16, AC17), built locally with tests and a demo. D6 is provisional until the client confirms the blank. |
 
 Residual risks accepted with this revision: a stale pulser `Done` could arrive more than 500 ms after the startup acknowledgment it belongs to (no data bounds the pulser's reply time); the pulser's behavior is inferred from the notebook alone, and the simulator shares the host's reading of the firmware until lab transcripts replay against it.
