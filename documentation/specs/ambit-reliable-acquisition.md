@@ -194,7 +194,7 @@ Every line the host can receive during a run:
 | `Stop` | Run loop ended | End; reason `device_stopped` unless the host sent `E`. |
 | `Exit` | `ww` returned to command mode (`do_command.h:81`; `J src/do_command.h:116`) | After the host's `E`: log. Otherwise end; reason `device_stopped`, because a `Stop` was lost. |
 | `BOOT`, then a timestamp | Device restarted (`ambit-1.ino:73-74`) | End; reason `device_restarted`. |
-| byte `0x85` | Idle marker after boot or wake (`ambit-1.ino:103,144`, `config.h:6`) | Ignore. |
+| byte `0x85` | Idle marker after boot or wake on hjc; J v1.4 dropped it (`ambit-1.ino:103,144`, `config.h:6`) | Ignore. |
 | anything else | Unknown | Log and ignore. |
 
 On hjc 0.0.5 to 0.0.7, `F` and `B` are printed as unsigned 32-bit values of `reading - 65000` (`PAM.cpp:714-716`), so a reading below 65000 would print near 4294967296. The host stores the printed value as is and flags values above 2^31 as `wrapped` (inference: none appear in the one transcript). Other versions print signed values, so the parser accepts a minus sign.

@@ -39,6 +39,11 @@ def test_input_during_the_pre_sleep_flush_is_echoed_as_text():
     assert model.state == "asleep"
 
 
+def test_only_hjc_prints_the_idle_marker_at_boot():
+    assert b"\x85" in drive(AmbitModel(Variant.HJC_005, start="booting"), [], 1.0)
+    assert b"\x85" not in drive(AmbitModel(Variant.JII_14, start="booting"), [], 1.0)
+
+
 def test_jii_never_sleeps_on_a_text_host():
     model = AmbitModel(Variant.JII_14, start="awake")
     output = drive(model, [(100.0, b"hello\n")], 101.0)

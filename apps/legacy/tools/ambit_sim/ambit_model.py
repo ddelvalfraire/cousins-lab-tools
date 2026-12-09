@@ -272,7 +272,7 @@ class AmbitModel:
     def _boot(self, now):
         # A reset prints the ROM log, then setup() prints BOOT and a timestamp
         # after delay(250) (ambit-1.ino:72-74), then the FW banner
-        # (nvs1.cpp:112-113), then the idle marker (ambit-1.ino:103).
+        # (nvs1.cpp:112-113), then the idle marker on hjc (ambit-1.ino:103).
         self._state = _State.BOOTING
         self.actinic = 0
         self._emit(
@@ -287,7 +287,8 @@ class AmbitModel:
             version = "1.4.0" if self.variant is Variant.JII_14 else "0.0.6"
             self._emit(ready, b"FW: MAC:3485188e88fc\tSize:1048576\tDate:Mar 14 2026\n")
             self._emit(ready, f"FW: {version}\n".encode())
-        self._emit(ready, IDLE_MARKER)
+        if self.variant is not Variant.JII_14:
+            self._emit(ready, IDLE_MARKER)  # J 9732b2f removed it from setup()
         self._boot_ready = ready
 
     def _step_booting(self, now):
