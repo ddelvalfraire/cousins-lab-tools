@@ -81,6 +81,7 @@ def test_broken_built_in_protocol_is_reported_and_keeps_the_current_one(
     assert dialog.protocol == [["W", 1]]
     assert dialog.protocol_label.text() == "good.json (built-in)"
     assert dialog.builtin_protocols.currentIndex() == good
+    parent.deleteLater()
 
 
 def test_loading_a_file_clears_the_built_in_choice(dialog, tmp_path, errors):
