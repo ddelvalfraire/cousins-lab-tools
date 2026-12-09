@@ -9,6 +9,7 @@ import pyqtgraph as pg
 from sympy import sympify
 
 from Code.Module_Main_1_3.Application.calculations.Calculations import Calculations
+from Code.Module_Main_1_3.Application.read_data.documents import documents_folder
 from Code.Module_Main_1_3.Application.uiElements.button import Button
 from Code.Module_Main_1_3.Application.uiElements.frame import Frame
 from Code.Module_Main_1_3.Application.uiElements.graph import Graph
@@ -531,7 +532,7 @@ class customCalculationPlot(Frame):
         if self.calculationPlotTable.rowCount() == 0:
             self.softError.emit("No Data Found", "no data found")
             return
-        path = f"C:\\Users\\{self.user}\\Documents\\TableData"
+        path = os.path.join(documents_folder(self.user), "TableData")
         if not os.path.exists(path):
             os.makedirs(path)
         path, ok = QtWidgets.QFileDialog.getSaveFileName(

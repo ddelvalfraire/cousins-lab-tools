@@ -43,6 +43,7 @@ sys.path.append("../calculations")
 from Code.Module_Main_1_3.Application.calculations.Calculations import Calculations
 from Code.Module_Main_1_3.Application.CustomWidgets.rawPlotFrame import RawPlotFrame
 from Code.Module_Main_1_3.Application.mainUI.ambit_ui import AmbitDialog
+from Code.Module_Main_1_3.Application.read_data.documents import documents_folder
 from Code.Module_Main_1_3.Application.read_data.getData import GetData
 from Code.Module_Main_1_3.Application.uiElements.button import Button
 from Code.Module_Main_1_3.Application.uiElements.curve import Curve
@@ -1338,13 +1339,13 @@ class LabViewModule2(QtWidgets.QMainWindow):
         file_name = now.strftime("%d-%m-%y %H-%M-%S")
 
         # create path if it doesn't exist
-        path = "C:\\Users\\" + self.user + "\\Documents\\Calibrations"
+        path = os.path.join(documents_folder(self.user), "Calibrations")
         if not os.path.exists(path):
             os.makedirs(path)
 
         # Invoke Save File Dialog - returns the path of the file and file type
         path, ok = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Save File", path + "\\" + file_name, "CSV Files (*.csv)"
+            self, "Save File", os.path.join(path, file_name), "CSV Files (*.csv)"
         )
 
         # if file type is not null
@@ -1415,7 +1416,7 @@ class LabViewModule2(QtWidgets.QMainWindow):
         """
 
         # create directory if it doesn't already exist
-        path = "C:\\Users\\" + self.user + "\\Documents\\TableData"
+        path = os.path.join(documents_folder(self.user), "TableData")
         if not os.path.exists(path):
             os.makedirs(path)
 
@@ -1444,7 +1445,7 @@ class LabViewModule2(QtWidgets.QMainWindow):
         """
 
         # create directory if it doesn't already exist
-        path = "C:\\Users\\" + self.user + "\\Documents\\RawData"
+        path = os.path.join(documents_folder(self.user), "RawData")
         if not os.path.exists(path):
             os.makedirs(path)
 
@@ -1556,6 +1557,10 @@ class LabViewModule2(QtWidgets.QMainWindow):
         )
         saveCalsDlg.exec()
 
+        # export all raw data if there is data to load, before clearing it
+        if self.rawDataPlotFrame.folder_path != "":
+            self.exportRawData()
+
         if (
             self.application_state == "Out_Of_Data"
             or self.application_state == "Folder_Selected"
@@ -1567,10 +1572,6 @@ class LabViewModule2(QtWidgets.QMainWindow):
                 self.rawDataPlotFrame.clear()
             except RuntimeError as exception:
                 print(exception)
-
-        # export all raw data if there is data to load
-        if self.rawDataPlotFrame.folder_path != "":
-            self.exportRawData()
 
         self.clearApplication(self.keepCals)
 
@@ -1779,11 +1780,12 @@ class LabViewModule2(QtWidgets.QMainWindow):
         self.o2VelocityConcentrationData = {}
         self.co2VelocityConcentrationData = {}
 
-        # Initialize O2 and CO2 Calibrations
-        self.o2Calibration = 0
-        self.co2BufferCalibration = 0
-        self.co2HCLCalibration = 0
-        self.biCarbCo2Ratio = 0
+        # Kept calibration boxes stay filled, so the values read from them must stay too.
+        if not keepCals:
+            self.o2Calibration = 0
+            self.co2BufferCalibration = 0
+            self.co2HCLCalibration = 0
+            self.biCarbCo2Ratio = 0
 
         # Initialize CO2 and O2 Blank values
         self.co2Blank = 0
