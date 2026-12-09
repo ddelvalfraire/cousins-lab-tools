@@ -110,11 +110,38 @@ def test_q6_wake_from_sleep_answers_hello_on_the_first_attempt(tmp_path, seed):
     assert bench.events("hello")
 
 
+def test_q6_phase_1_e_reaches_a_sleeping_device(tmp_path):
+    # Unwoken, E's own edges wake the UART and E is lost, so phase 1 waits out
+    # its full second instead of hearing BAD COMMAND.
+    bench = Bench(tmp_path, start="asleep")
+    outcome = bench.run(readings(1))
+    assert outcome.status == "completed", outcome.message
+    records = bench.transcript()
+    hello = next(
+        i
+        for i, r in enumerate(records)
+        if r.get("dir") == "tx" and b"hello" in bytes.fromhex(r["hex"])
+    )
+    replies = b"".join(
+        bytes.fromhex(r["hex"]) for r in records[:hello] if r.get("dir") == "rx"
+    )
+    assert b"BAD COMMAND" in replies
+
+
 def test_q7_device_booting_during_startup(tmp_path):
     bench = Bench(tmp_path, start="booting")
     outcome = bench.run(readings(3))
     assert outcome.status == "completed", outcome.message
     assert len(bench.rows()) == 3
+
+
+def test_q7_device_asleep_again_after_booting_answers_the_first_hello(tmp_path):
+    # hjc sleeps 100 ms after boot (ambit-1.ino:21); the boot also ate phase
+    # 1's wake and E, so only the wake before hello saves `h` from being lost.
+    bench = Bench(tmp_path, start="booting")
+    outcome = bench.run(readings(1))
+    assert outcome.status == "completed", outcome.message
+    assert [event["attempt"] for event in bench.events("wake_attempt")] == [1]
 
 
 def assert_rows_match_device(bench, rows):
@@ -275,6 +302,7 @@ def test_q18_dropped_trigger_is_missed_then_silence_ends_the_run(tmp_path):
     assert flags(rows[3]) == ["missed"] and rows[3]["T_ms"] == ""
     assert all(row["T_ms"] for i, row in enumerate(rows) if i != 3)
     assert len(bench.events("liveness")) == 2
+    assert bench.sent().endswith(b"A\x00E"), "a silent device may still be running"
 
 
 def test_q22_run_left_behind_by_a_killed_host_is_ended_first(tmp_path):
@@ -388,6 +416,20 @@ def test_q28_short_interval_keeps_the_reading_after_a_same_batch_reply(
     assert not bench.events("stale")
 
 
+def test_q28_older_line_in_the_batch_is_not_taken_for_the_trigger(tmp_path):
+    # A garbled or repeated line can parse as a measurement with an earlier
+    # device time. After the temperature line it is inside the same-batch
+    # window, so only its age keeps it from replacing reading 5.
+    old = b"T:100,S:5690,R:369,F:930,B:1477\r\n"
+    bench = Bench(tmp_path, AmbitFaults(delay_trigger={5: 0.6}, line_before={5: old}))
+    outcome = bench.run([["M", 5, 1, 0], ["M", 5, 1, 100]])
+    rows = bench.rows()
+    assert outcome.status == "completed", outcome.message
+    assert rows[4]["T_ms"] == str(bench.ambit.measured[4][0])
+    assert "late" in flags(rows[4])
+    assert any("T:100," in event["text"] for event in bench.events("stale"))
+
+
 def test_q29_slow_temperature_reply_still_proves_liveness(tmp_path):
     bench = Bench(tmp_path, AmbitFaults(drop_trigger={3}, temperature_s={1: 2.0}))
     outcome = bench.run(readings(6, 0.5))
@@ -414,6 +456,25 @@ def test_q30_device_ending_during_a_wait_stops_before_lights_go_on(
         on_measurement=end_during_wait,
     )
     assert (outcome.status, outcome.reason) == ("device_ended", reason)
+    assert not any(text.startswith("LED_ON") for text in bench.pulser_accepted())
+
+
+def test_q30_device_ending_right_after_a_slow_reading_stops_before_lights_go_on(
+    tmp_path,
+):
+    # Reading 2 arrives after its interval, so no wait reads the Stop that
+    # follows it; only the check before the next step does.
+    bench = Bench(tmp_path, AmbitFaults(reply_delay={2: 0.2}), with_pulser=True)
+
+    def end_now(count):
+        if count == 2:
+            bench.ambit.faults.end_run_at = bench.clock.now()
+
+    outcome = bench.run(
+        [["M", 2, 0.1, 0], ["A", "R", 100], ["M", 2, 0.1, 0]],
+        on_measurement=end_now,
+    )
+    assert (outcome.status, outcome.reason) == ("device_ended", "device_stopped")
     assert not any(text.startswith("LED_ON") for text in bench.pulser_accepted())
 
 
@@ -553,6 +614,13 @@ def test_q32_killed_process_leaves_flushed_rows_and_the_next_run_recovers(tmp_pa
         Path(str(output) + ".metadata.json").read_text(encoding="utf-8")
     )
     assert metadata["status"] == "running"
+    transcript = ambit_controller.family_paths(output)["transcript"]
+    with open(transcript, encoding="utf-8") as file:
+        records = [json.loads(line) for line in file]
+    received = b"".join(
+        bytes.fromhex(r["hex"]) for r in records if "hex" in r and r["dir"] == "rx"
+    )
+    assert received.count(b",S:") == 5
     # The device is still in the run the dead process started.
     bench = Bench(tmp_path, start="mid_run")
     outcome = bench.run(readings(3))
