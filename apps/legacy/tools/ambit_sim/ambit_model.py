@@ -16,6 +16,9 @@ IDLE_MARKER = b"\x85"  # config.h:6 AMBIT_BOOT_IDLE
 SLEEP_TIMER_WAKE_S = 10.0  # ambit-1.ino:106
 UART_WAKE_EDGES = 3  # ambit-1.ino:91
 COMMAND_IDLE_S = 0.200  # ambit-1.ino:185, Serial_Input_Chars(..., 200, ...)
+# flush_serial(20) waits delay(1), then echoes only what is already waiting and
+# returns as soon as the buffer is empty (data_utils.cpp:42-63).
+FLUSH_S = 0.001
 WATCHDOG_S = 30.0  # PAM.cpp:632
 FIFO_POLL_LIMIT_S = 0.101  # PAM.cpp:686-691: delay(1), then up to 100 ms
 # Not in the source: how long one ADPD conversion and one MLX read take. The
@@ -70,7 +73,7 @@ class AmbitFaults:
 class _State(enum.Enum):
     BOOTING = "booting"
     IDLE = "idle"
-    FLUSHING = "flushing"  # flush_serial(20) before sleep
+    FLUSHING = "flushing"  # flush_serial(20) before sleep, hjc only
     ASLEEP = "asleep"
     WAKING = "waking"
     COMMAND = "command"
@@ -204,6 +207,8 @@ class AmbitModel:
             arrival = self._rx[0][0]
             if self._state is _State.RUN:
                 arrival = max(arrival, self._free_at)
+            elif self._state is _State.FLUSHING:
+                arrival = max(arrival, self._flush_until)
             candidates.append(max(arrival, self._t))
         state = self._state
         if state is _State.BOOTING:
@@ -309,15 +314,22 @@ class AmbitModel:
             self._command_last = arrival
             return
         if now >= self._sleep_timer + self._sleep_threshold:
-            # ambit-1.ino:131-133: flush_serial(20) discards input, then light sleep.
+            # ambit-1.ino:131-133: flush_serial(20), then light sleep.
             self._state = _State.FLUSHING
-            self._flush_until = now + 0.020
+            self._flush_until = now + FLUSH_S
 
     def _step_flushing(self, now):
+        if now < self._flush_until:
+            return
+        # The echo has no line ending, so it glues onto the next line printed.
+        # Bytes above 126 are printed as decimal text: 0xFF comes back as "255".
+        echo = bytearray()
         while self._arrived(now):
-            self._rx.pop(0)
-        if now >= self._flush_until:
-            self._enter_sleep(now)
+            _, byte = self._rx.pop(0)
+            echo += bytes([byte]) if byte < 127 else str(byte).encode()
+        if echo:
+            self._emit(now, bytes(echo))
+        self._enter_sleep(now)
 
     def _enter_sleep(self, now):
         self._state = _State.ASLEEP

@@ -31,6 +31,14 @@ def test_timer_wake_sleeps_again_after_200_ms():
     assert model.state == "asleep"
 
 
+def test_input_during_the_pre_sleep_flush_is_echoed_as_text():
+    model = AmbitModel(start="asleep")
+    # The timer wake at 10 s leaves 200 ms awake, then 1 ms of flush.
+    output = drive(model, [(10.2005, b"\xff" * 4)], 11.0)
+    assert output == b"\x85" + b"255" * 4
+    assert model.state == "asleep"
+
+
 def test_jii_never_sleeps_on_a_text_host():
     model = AmbitModel(Variant.JII_14, start="awake")
     output = drive(model, [(100.0, b"hello\n")], 101.0)
