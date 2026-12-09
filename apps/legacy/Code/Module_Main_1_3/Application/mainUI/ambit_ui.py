@@ -341,7 +341,7 @@ class AmbitDialog(QtWidgets.QDialog):
 
     def refresh_ports(self):
         # List each device once, labeled with its role and USB serial number.
-        # Preselect, in order: the current choice, the device last used (found
+        # Preselect, in order: the current choice if still listed, the device last used (found
         # by serial number, so a renumbered COM port still matches), or the
         # only device with the expected USB ID.
         infos = {}
@@ -361,8 +361,13 @@ class AmbitDialog(QtWidgets.QDialog):
                 else None
             )
             matches = [path for path, info in infos.items() if port_role(info) == role]
+            # A typed port that is not listed is kept only when nothing else fits.
+            listed = current if current in infos else None
             choice = (
-                current or remembered or (matches[0] if len(matches) == 1 else None)
+                listed
+                or remembered
+                or (matches[0] if len(matches) == 1 else None)
+                or current
             )
             index = combo.findData(choice) if choice else -1
             if index >= 0:

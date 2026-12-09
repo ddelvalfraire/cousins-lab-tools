@@ -160,6 +160,30 @@ def test_q13_remembered_device_follows_a_renumbered_port(bench):
     assert ambit_ui.selected_port(sim.dialog.ports) == "COM9"
 
 
+def test_q13_selected_port_that_disappeared_follows_the_device(bench):
+    sim = bench()
+    assert ambit_ui.selected_port(sim.dialog.ports) == "COM4"
+    sim.dialog.remembered_serials["ambit"] = "5A7B0123"
+    moved = SimpleNamespace(
+        device="COM9",
+        vid=0x1A86,
+        pid=0x55D4,
+        serial_number="5A7B0123",
+        description="USB-Enhanced-SERIAL CH9102 (COM9)",
+    )
+    sim.dialog.comports = lambda: [moved]
+    sim.dialog.refresh_ports()
+    assert ambit_ui.selected_port(sim.dialog.ports) == "COM9"
+
+
+def test_q13_typed_port_kept_when_nothing_matches(bench):
+    sim = bench()
+    sim.dialog.ports.setEditText("COM12")
+    sim.dialog.comports = list
+    sim.dialog.refresh_ports()
+    assert ambit_ui.selected_port(sim.dialog.ports) == "COM12"
+
+
 def close_with_escape(dialog):
     QtTest.QTest.keyClick(dialog, QtCore.Qt.Key_Escape)
 
