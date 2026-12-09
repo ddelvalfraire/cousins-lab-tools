@@ -95,3 +95,17 @@ def test_loading_a_file_clears_the_built_in_choice(dialog, tmp_path, errors):
     assert dialog.protocol_label.text() == str(own)
     assert dialog.builtin_protocols.currentIndex() == 0
     assert errors == []
+
+
+def test_load_starts_in_the_folder_of_the_last_protocol_file(dialog, tmp_path):
+    own = tmp_path / "mine.json"
+    own.write_text('[["W", 2]]', encoding="utf-8")
+    with patch.object(
+        QtWidgets.QFileDialog, "getOpenFileName", return_value=(str(own), "")
+    ) as ask:
+        dialog.load()
+        choose(dialog.builtin_protocols, "protocol_5.json")
+        dialog.load()
+    first, second = (call.args[2] for call in ask.call_args_list)
+    assert first == ""
+    assert second == str(tmp_path)

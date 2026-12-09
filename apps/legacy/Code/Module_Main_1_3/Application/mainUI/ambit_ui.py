@@ -245,6 +245,7 @@ class AmbitDialog(QtWidgets.QDialog):
             self.builtin_protocols.addItem(name, path)
         self.builtin_index = 0  # the built-in protocol in use; 0 for none
         self.load_button = QtWidgets.QPushButton("Load protocol")
+        self.protocol_folder = ""  # where the last protocol file was loaded from
         self.offset = QtWidgets.QLineEdit()
         self.offset.setPlaceholderText("Required baseline offset")
         self.measure_offset_button = QtWidgets.QPushButton("Measure offset")
@@ -396,10 +397,11 @@ class AmbitDialog(QtWidgets.QDialog):
         # Keep the previous protocol if the dialog is cancelled or the new file
         # fails validation; show the user the reason for a failed load.
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Load Ambit protocol", "", "JSON files (*.json)"
+            self, "Load Ambit protocol", self.protocol_folder, "JSON files (*.json)"
         )
         if not path:
             return
+        self.protocol_folder = os.path.dirname(os.path.abspath(path))
         try:
             protocol = load_protocol(path)
             self.set_protocol(protocol, os.path.abspath(path))
