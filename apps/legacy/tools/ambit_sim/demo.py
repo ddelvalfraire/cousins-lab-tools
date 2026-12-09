@@ -24,16 +24,12 @@ from unittest.mock import patch
 
 from PyQt5 import QtCore, QtWidgets
 
-from Code.Module_Main_1_3.Application.mainUI.ambit_controller import load_protocol
 from Code.Module_Main_1_3.Application.mainUI.ambit_session import MonotonicClock
 from Code.Module_Main_1_3.Application.mainUI.ambit_ui import AmbitDialog
 from tools.ambit_sim.ambit_model import AmbitFaults, AmbitModel, Variant
 from tools.ambit_sim.pulser_model import PulserFaults, PulserModel
 from tools.ambit_sim.sim_serial import SimPorts
 
-PROTOCOLS = (
-    Path(__file__).resolve().parents[2] / "Code/Module_Main_1_3/Application/protocols"
-)
 LAB_FAULTS = AmbitFaults(extra_fifo={9: 4}, drop_trigger={60}, reply_delay={120: 0.7})
 
 
@@ -186,8 +182,10 @@ class Walkthrough:
         return lambda: not self.dialog.is_running()
 
     def run(self, name, output):
-        protocol = load_protocol(PROTOCOLS / name)
-        self.dialog.set_protocol(protocol, str(PROTOCOLS / name))
+        combo = self.dialog.builtin_protocols
+        combo.setCurrentIndex(combo.findText(name))
+        combo.activated.emit(combo.currentIndex())
+        assert self.dialog.protocol_label.text() == f"{name} (built-in)"
         with patch.object(
             QtWidgets.QFileDialog, "getSaveFileName", return_value=(str(output), "")
         ):
