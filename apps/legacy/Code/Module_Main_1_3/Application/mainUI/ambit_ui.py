@@ -16,6 +16,7 @@ from Code.Module_Main_1_3.Application.mainUI.ambit_controller import (
     measure_offset,
     run_protocol,
 )
+from Code.Module_Main_1_3.Application.mainUI.ambit_protocols import list_protocols
 from Code.Module_Main_1_3.Application.mainUI.ambit_session import (
     MonotonicClock,
     Transcript,
@@ -237,6 +238,12 @@ class AmbitDialog(QtWidgets.QDialog):
             "Turns red, then blue, on at a low level for 1 s each and shows what the pulser answers."
         )
         self.protocol_label = QtWidgets.QLabel("No protocol selected")
+        # Protocols shipped with the app. "Load protocol" opens any other file.
+        self.builtin_protocols = QtWidgets.QComboBox()
+        self.builtin_protocols.addItem("Choose a built-in protocol", None)
+        for name, path in list_protocols():
+            self.builtin_protocols.addItem(name, path)
+        self.builtin_index = 0  # the built-in protocol in use; 0 for none
         self.load_button = QtWidgets.QPushButton("Load protocol")
         self.offset = QtWidgets.QLineEdit()
         self.offset.setPlaceholderText("Required baseline offset")
@@ -293,6 +300,7 @@ class AmbitDialog(QtWidgets.QDialog):
         pulser_row.addWidget(self.light_test_button)
         form.addRow("External pulser port", pulser_row)
         form.addRow("Protocol", self.protocol_label)
+        form.addRow("Built-in protocol", self.builtin_protocols)
         form.addRow("", self.load_button)
         offset_row = QtWidgets.QHBoxLayout()
         offset_row.addWidget(self.offset, 1)
@@ -314,6 +322,7 @@ class AmbitDialog(QtWidgets.QDialog):
         layout.addWidget(self.plot)
         self.refresh_button.clicked.connect(self.refresh_ports)
         self.light_test_button.clicked.connect(self.test_lights)
+        self.builtin_protocols.activated.connect(self.load_builtin)
         self.load_button.clicked.connect(self.load)
         self.baseline_button.clicked.connect(self.calculate_baseline)
         self.measure_offset_button.clicked.connect(self.measure_offset)
@@ -330,6 +339,7 @@ class AmbitDialog(QtWidgets.QDialog):
             self.pulser_ports,
             self.refresh_button,
             self.light_test_button,
+            self.builtin_protocols,
             self.load_button,
             self.offset,
             self.measure_offset_button,
@@ -396,6 +406,26 @@ class AmbitDialog(QtWidgets.QDialog):
         except (OSError, ValueError) as exc:
             QtWidgets.QMessageBox.critical(self, "Invalid protocol", str(exc))
             return
+        self.builtin_index = 0
+        self.builtin_protocols.setCurrentIndex(0)
+
+    def load_builtin(self, index):
+        # On a failed load the combo goes back to the protocol still in use.
+        path = self.builtin_protocols.itemData(index)
+        if not path:
+            self.builtin_protocols.setCurrentIndex(self.builtin_index)
+            return
+        name = self.builtin_protocols.itemText(index)
+        try:
+            protocol = load_protocol(path)
+            self.set_protocol(protocol, f"{name} (built-in)")
+        except (OSError, ValueError) as exc:
+            self.builtin_protocols.setCurrentIndex(self.builtin_index)
+            QtWidgets.QMessageBox.critical(
+                self, "Invalid protocol", f"Built-in protocol {name}: {exc}"
+            )
+            return
+        self.builtin_index = index
 
     def set_protocol(self, protocol, label):
         preview = describe_protocol(protocol)

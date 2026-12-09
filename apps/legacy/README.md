@@ -30,7 +30,7 @@ python -m Code.Module_Main_1_3.Application.MainAndBuildFiles.mainModule1
 
 For Module 2, replace `mainModule1` with `mainModule2`.
 
-Run from `apps/legacy` so the `Code` package resolves. To build Windows executables, install `requirements-build.txt`, then run `build.bat` from that directory. The executables are written to `apps/legacy/dist`.
+Run from `apps/legacy` so the `Code` package resolves. To build Windows executables, install `requirements-build.txt`, then run `build.bat` from that directory. The executables are written to `apps/legacy/dist`. Module 2 bundles the Ambit protocols from `Code/Module_Main_1_3/Application/protocols`, so the Ambit dialog lists them under **Built-in protocol**; **Load protocol** still opens any other protocol file.
 
 ### Try the Ambit UI without hardware
 
@@ -48,8 +48,9 @@ dialog shows the Ambit's state, which LEDs are lit and which sample is in
 front of the Ambit: a leaf, or a blank (no chlorophyll) for measuring the
 offset. The simulated Ambit injects a few faults seen in the lab, counted from
 power-on: an `[E] Extra 4 byte in FIFO` warning before reading 9, a lost
-trigger at trigger 60 and a 700 ms late reply at reading 120. Load a protocol
-from `Code/Module_Main_1_3/Application/protocols`, choose the blank and click
+trigger at trigger 60 and a 700 ms late reply at reading 120. Choose a protocol
+under **Built-in protocol** (the files in
+`Code/Module_Main_1_3/Application/protocols`), choose the blank and click
 **Measure offset**, then choose the leaf and click **Connect and start**.
 `--scripted` runs the lights test, the offset measurement, `protocol_5.json`
 with the measured offset, and a window close during a run, and saves the files
