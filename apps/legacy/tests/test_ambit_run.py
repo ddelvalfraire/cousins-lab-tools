@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 import serial
-from ambit_bench import AMBIT_PORT, PULSER_PORT, Bench
+from ambit_bench import AMBIT_PORT, OFFSET, PULSER_PORT, Bench
 
 from Code.Module_Main_1_3.Application.mainUI import ambit_controller, ambit_session
 from tools.ambit_sim import AmbitFaults, Variant
@@ -303,6 +303,16 @@ def test_q25_pulser_needing_a_blank_line_and_no_line_ending(tmp_path):
         "LED_OFF,0,",
     ]
     assert not bench.pulser.lit(4)
+
+
+def test_fluorescence_is_signal_minus_offset_over_reference(tmp_path):
+    bench = Bench(tmp_path)
+    outcome = bench.run(readings(3))
+    assert outcome.status == "completed", outcome.message
+    expected = [(float(row["S"]) - OFFSET) / float(row["R"]) for row in bench.rows()]
+    assert [float(row["offset"]) for row in bench.rows()] == [OFFSET] * 3
+    assert [float(row["fluorescence"]) for row in bench.rows()] == expected
+    assert [fluorescence for _, fluorescence in bench.points] == expected
 
 
 def test_q26_zero_reference_is_flagged_without_fluorescence(tmp_path):
