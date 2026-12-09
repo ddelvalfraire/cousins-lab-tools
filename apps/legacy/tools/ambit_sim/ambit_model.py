@@ -23,6 +23,7 @@ FIFO_POLL_LIMIT_S = 0.101  # PAM.cpp:686-691: delay(1), then up to 100 ms
 # runs at 16 Hz (u_mlx.cpp:123), so both fit well inside these values.
 MEASURE_S = 0.009
 TEMPERATURE_S = 0.035
+DARK_SIGNAL = 815  # S with no chlorophyll; the notebook uses OFFSET = 815.52 (cell 13)
 
 
 class Variant(enum.Enum):
@@ -117,6 +118,9 @@ class AmbitModel:
         self.unknown_inputs = 0
         self.runs = 0
         self.measured = []  # (T ms printed, actinic level while measuring), one per reading
+        self.signals = []  # S printed, one per reading
+        # "blank" has no chlorophyll: the Ambit reads only its dark signal.
+        self.sample = "leaf"
         self._rebooted = False
         self._ended_early = False
         self._sleep_threshold = 0.1  # ambit-1.ino:21
@@ -489,7 +493,11 @@ class AmbitModel:
     def _measurement_line(self, done, k):
         light = self.actinic / 255 + self.external_light(done)
         noise = self._random.gauss
-        signal = round(5690 * (1 + 0.55 * light) + noise(0, 12))
+        if self.sample == "blank":
+            signal = round(DARK_SIGNAL + noise(0, 12))
+        else:
+            signal = round(5690 * (1 + 0.55 * light) + noise(0, 12))
+        self.signals.append(signal)
         reference = 0 if k in self.faults.r_zero_at else round(369 + noise(0, 3))
         sun = self.faults.f_value.get(k, round(930 + noise(0, 3)))
         leaf = round(1477 + noise(0, 2))
