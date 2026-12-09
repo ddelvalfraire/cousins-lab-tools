@@ -37,16 +37,28 @@ Run from `apps/legacy` so the `Code` package resolves. To build Windows executab
 From `apps/legacy`, run:
 
 ```sh
-python -m tools.simulate_ambit
+python -m tools.ambit_sim.demo              # use the window yourself
+python -m tools.ambit_sim.demo --scripted   # guided walkthrough
 ```
 
-The simulation opens the real Ambit dialog with simulated Ambit and pulser
-ports, a 15-second example protocol, and an offset of zero. Click **Connect
-and start**, then choose a new CSV filename. The plot fluctuates as synthetic
-measurements arrive. You can load another JSON protocol or stop a run early.
-Only the simulated ports can be opened in this process; the normal Module 2
-launcher still uses real hardware. Each synthetic CSV row includes
-`SIMULATED:1` in its raw response. Simulated values are not scientific data.
+The demo opens the real Ambit dialog on a simulated Ambit (COM4, hjc
+firmware 0.0.5, starting asleep) and a simulated LED pulser (COM3, blank-line
+framing, ignores input for 1.5 s after opening). A bench panel beside the
+dialog shows the Ambit's state and which LEDs are lit. The simulated Ambit
+injects a few faults seen in the lab: an `[E] Extra 4 byte in FIFO` warning
+before reading 9, a lost trigger at reading 60 and a 700 ms late reply at
+reading 120. Load a protocol from `Code/Module_Main_1_3/Application/protocols`,
+enter an offset and click **Connect and start**. `--scripted` runs the lights
+test, `protocol_5.json`, and a window close during a run, and saves the files
+to a temporary folder or `--folder PATH`. Only the simulated ports can be
+opened in this process; the normal Module 2 launcher still uses real hardware.
+Simulated values are not scientific data.
+
+The protocol and fault tests run without a display:
+
+```sh
+python -m pytest tests -k ambit
+```
 
 ### Modules 3 and 4
 
