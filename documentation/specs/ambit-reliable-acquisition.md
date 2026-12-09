@@ -469,7 +469,7 @@ Expected results come first; the Q15 results are recorded below because they gat
 | Q24 | Port open raises "access denied" | Start | Message names the port and says it may be in use or not accessible | Interruptions table |
 | Q25 | Pulser sim requires `\n\n` framing, answers `Done` with no line ending, and is silent for its first 1.5 s | Run `red_actinic_test.json`; press "Test external lights" | Run completes with red on then off; the test reports both channels answered and lists the raw replies | Notebook cell 3 (`_wait_for_line`, `_readline`) |
 | Q26 | Sim sends one reading with `R:0` | Run | Row recorded with `flags` `r_zero` and no fluorescence; run completes | B4 |
-| Q27 | JII sim prints `F:-12` | Run with notebook export | Notebook CSV has `F` = -12 | B15 |
+| Q27 | hjc 0.0.4 sim prints `F:-12` (J v1.4 clamps F at 0) | Run with notebook export | Notebook CSV has `F` = -12 | B15 |
 | Q28 | Sim delays trigger 5 in transit until the liveness `T` arrives, so both land in one batch | Run 10 readings with a light change after reading 5, then 10 readings at 0.05, 0.1 and 0.5 s intervals | The temperature line comes first; reading 5 is recorded `late` within the 250 ms window with reading 5's lights; reading 6 is the reply to trigger 6, also when trigger 6 goes out at once because reading 5 took longer than the interval | `PAM.cpp:640-716` |
 | Q29 | Sim takes 2 s to answer `T` (sensor not ready) after a dropped trigger | Run | Liveness check succeeds; row `missed`; run continues | `mlx_dev.cpp:48-59` |
 | Q30 | Sim reboots, or prints `Stop`, during a 10 s `W` step that is followed by an `A` step | Run | Run ends `device_restarted` or `device_stopped` before the `A` step; the pulser gets no light-on command | Interruptions rule 3 |

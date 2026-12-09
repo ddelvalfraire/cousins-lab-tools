@@ -71,6 +71,12 @@ def test_temperature_request_resets_the_watchdog():
     assert b"Stop" not in output
 
 
+def test_jii_clamps_f_at_zero():
+    model = AmbitModel(Variant.JII_14, AmbitFaults(f_value={1: -12}), start="awake")
+    start_run(model)
+    assert b",F:0," in drive(model, [(1.0, b"G")], 2.0)
+
+
 def test_dropped_trigger_produces_nothing():
     model = AmbitModel(faults=AmbitFaults(drop_trigger={1}), start="asleep")
     start_run(model)

@@ -347,7 +347,8 @@ def test_q26_zero_reference_is_flagged_without_fluorescence(tmp_path):
 
 
 def test_q27_negative_f_survives_notebook_export(tmp_path):
-    bench = Bench(tmp_path, AmbitFaults(f_value={2: -12}), variant=Variant.JII_14)
+    # hjc 0.0.4 prints F signed; J v1.4 clamps it at 0, so it never prints -12.
+    bench = Bench(tmp_path, AmbitFaults(f_value={2: -12}), variant=Variant.HJC_004)
     outcome = bench.run(readings(3), notebook_export=True)
     assert outcome.status == "completed", outcome.message
     with open(bench.paths["notebook"], encoding="utf-8") as file:

@@ -516,6 +516,9 @@ class AmbitModel:
         if self.variant is Variant.HJC_005:
             # PAM.cpp:714-716 print a uint32_t minus 65000 as unsigned.
             sun, leaf = sun % 2**32, leaf % 2**32
+        elif self.variant is Variant.JII_14:
+            # J calibration_math.h:179-184 clamps calibrated counts at 0.
+            sun, leaf = max(sun, 0), max(leaf, 0)
         elapsed = int((done - self._run_start) * 1000)
         self.measured.append((elapsed, self.actinic))
         return f"T:{elapsed},S:{signal},R:{reference},F:{sun},B:{leaf}\r\n".encode()
