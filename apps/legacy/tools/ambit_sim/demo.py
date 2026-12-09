@@ -7,8 +7,10 @@ The simulated Ambit runs hjc firmware 0.0.5 behavior and starts asleep. The
 simulated pulser needs the notebook's blank-line framing, answers `Done` with
 no line ending and ignores input for 1.5 s after the port opens. Red light
 from the pulser raises the simulated fluorescence signal. Lab faults are
-injected on a schedule: an `[E] Extra 4 byte in FIFO` warning before reading
-9, a lost trigger at reading 60 and a 700 ms late reply at reading 120.
+injected on a schedule, counted from power-on: an `[E] Extra 4 byte in FIFO`
+warning before reading 9, a lost trigger at trigger 60 and a 700 ms late reply
+at reading 120. The bench panel switches the sample between a leaf and a blank
+(no chlorophyll), which reads only the dark signal, for measuring the offset.
 Simulated values are not scientific data.
 """
 
@@ -88,6 +90,12 @@ class BenchPanel(QtWidgets.QWidget):
         )
         self.caption.setMinimumHeight(90)
         self.ambit_state = QtWidgets.QLabel()
+        self.sample = QtWidgets.QComboBox()
+        self.sample.addItem("Leaf", "leaf")
+        self.sample.addItem("Blank (no chlorophyll)", "blank")
+        self.sample.currentIndexChanged.connect(
+            lambda: setattr(self.ambit, "sample", self.sample.currentData())
+        )
         self.actinic = QtWidgets.QProgressBar()
         self.actinic.setRange(0, 255)
         self.actinic.setFormat("Ambit actinic %v / 255")
@@ -102,6 +110,10 @@ class BenchPanel(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(self.caption)
         layout.addWidget(self.ambit_state)
+        sample_row = QtWidgets.QHBoxLayout()
+        sample_row.addWidget(QtWidgets.QLabel("Sample in front of the Ambit:"))
+        sample_row.addWidget(self.sample, 1)
+        layout.addLayout(sample_row)
         layout.addWidget(self.actinic)
         for label, _ in self.lights.values():
             layout.addWidget(label)
@@ -173,22 +185,33 @@ class Walkthrough:
     def idle(self):
         return lambda: not self.dialog.is_running()
 
-    def run(self, name, offset, output):
+    def run(self, name, output):
         protocol = load_protocol(PROTOCOLS / name)
         self.dialog.set_protocol(protocol, str(PROTOCOLS / name))
-        self.dialog.offset.setText(str(offset))
         with patch.object(
             QtWidgets.QFileDialog, "getSaveFileName", return_value=(str(output), "")
         ):
             self.dialog.start()
 
-    def answer_close_prompt(self, after_ms):
-        def click_yes():
+    def answer_prompt(self, button, after_ms):
+        def click():
             box = QtWidgets.QApplication.activeModalWidget()
             if isinstance(box, QtWidgets.QMessageBox):
-                box.button(QtWidgets.QMessageBox.Yes).click()
+                box.button(button).click()
 
-        QtCore.QTimer.singleShot(after_ms, click_yes)
+        QtCore.QTimer.singleShot(after_ms, click)
+
+    def use_sample(self, sample):
+        self.bench.sample.setCurrentIndex(self.bench.sample.findData(sample))
+
+    def flagged_rows(self, path):
+        with open(path, newline="", encoding="utf-8") as file:
+            rows = list(csv.DictReader(file))
+        return rows, "; ".join(
+            f"row {number}: {row['flags']}"
+            for number, row in enumerate(rows, 1)
+            if row["flags"]
+        )
 
     def script(self):
         say = self.bench.say
@@ -204,23 +227,38 @@ class Walkthrough:
         self.dialog.light_test_button.click()
         yield self.idle()
         yield self.pause(4)
-        first = self.folder / "protocol_5_run.csv"
         say(
-            "Running the lab's protocol_5.json (saturating red flashes). Lab faults are scheduled: "
-            "[E] Extra FIFO warning at reading 9, a lost trigger at 60, a 700 ms late reply at 120."
+            "Measure offset: the dialog asks for the blank (no chlorophyll), takes 50 "
+            "readings with the light off and fills in their mean. The scheduled [E] Extra "
+            "FIFO warning lands on reading 9 of this measurement."
         )
-        self.run("protocol_5.json", 800, first)
+        self.use_sample("blank")
+        yield self.pause(3)
+        self.answer_prompt(QtWidgets.QMessageBox.Ok, 3500)
+        self.dialog.measure_offset_button.click()
         yield self.idle()
-        with open(first, newline="", encoding="utf-8") as file:
-            rows = list(csv.DictReader(file))
-        flagged = [
-            f"row {number}: {row['flags']}"
-            for number, row in enumerate(rows, 1)
-            if row["flags"]
-        ]
+        [offset_csv] = sorted(self.folder.glob("ambit_offset_*.csv"))
+        _, flagged = self.flagged_rows(offset_csv)
+        say(
+            f"Signal offset is now {self.dialog.offset.text()}. "
+            f"{self.dialog.status.text().splitlines()[0]}\n"
+            f"Flagged and still averaged: {flagged or 'none'}"
+        )
+        yield self.pause(9)
+        first = self.folder / "protocol_5_run.csv"
+        self.use_sample("leaf")
+        say(
+            f"Back to the leaf. Running the lab's protocol_5.json (saturating red flashes) "
+            f"with the measured offset {self.dialog.offset.text()}. Still scheduled: "
+            "a lost trigger at trigger 60 and a 700 ms late reply at reading 120."
+        )
+        yield self.pause(3)
+        self.run("protocol_5.json", first)
+        yield self.idle()
+        rows, flagged = self.flagged_rows(first)
         say(
             f"Run complete: {len(rows)} rows. {self.dialog.status.text().splitlines()[0]}\n"
-            "Flagged rows: " + "; ".join(flagged)
+            f"Flagged rows: {flagged}"
         )
         yield self.pause(9)
         second = self.folder / "close_during_run.csv"
@@ -228,9 +266,9 @@ class Walkthrough:
             "Closing the window during a run asks first. Answering Yes stops the Ambit, "
             "turns the LEDs off and saves what was measured."
         )
-        self.run("external_light_example.json", 800, second)
+        self.run("external_light_example.json", second)
         yield self.pause(14)
-        self.answer_close_prompt(2500)
+        self.answer_prompt(QtWidgets.QMessageBox.Yes, 2500)
         self.dialog.close()
         yield self.pause(2)
         say(
@@ -273,7 +311,8 @@ def main(argv=None):
     else:
         bench.say(
             "Simulated lab devices are on COM4 (Ambit) and COM3 (LED pulser). "
-            "Load a protocol, enter an offset and click Connect and start."
+            "Load a protocol, put the blank in front of the Ambit and click Measure "
+            "offset, then switch back to the leaf and click Connect and start."
         )
     code = app.exec_()
     dialog.stop_and_wait()
