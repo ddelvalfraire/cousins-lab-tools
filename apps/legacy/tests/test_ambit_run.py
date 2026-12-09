@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,7 @@ import serial
 from ambit_bench import AMBIT_PORT, OFFSET, PULSER_PORT, Bench
 
 from Code.Module_Main_1_3.Application.mainUI import ambit_controller, ambit_session
-from tools.ambit_sim import AmbitFaults, Variant
+from tools.ambit_sim import AmbitFaults, PulserModel, SimPorts, Variant, VirtualClock
 from tools.ambit_sim.pulser_model import PulserFaults
 
 PROTOCOLS = (
@@ -201,6 +202,50 @@ def test_q10_pulser_reset_after_open_is_recovered_at_startup(tmp_path):
     ]
     assert bench.pulser_accepted()[0] == "LED_OFF,0,"
     assert "LED_ON,4," in bench.pulser_accepted()
+    assert not bench.pulser.lit(4)
+
+
+def test_q10_late_ack_of_a_startup_try_never_confirms_the_light_test(tmp_path):
+    # LED_OFF try 1 is answered after try 2 was; the light test sends DAC at
+    # once, so that Done must be gone before DAC's own reply is overdue.
+    clock = VirtualClock()
+    ports = SimPorts(clock)
+    ports.add(PULSER_PORT, PulserModel(PulserFaults(ack_delays={1: 1.2, 3: 1.5})))
+    reports = []
+    ok = ambit_session.run_light_test(
+        ports.open_port,
+        PULSER_PORT,
+        clock,
+        ambit_session.Transcript(None, clock),
+        threading.Event(),
+        reports.append,
+    )
+    assert not ok
+    assert any("did not confirm `DAC,4,40`" in report for report in reports), reports
+
+
+def test_q10_ack_left_waiting_after_startup_never_confirms_a_run_command(tmp_path):
+    # LED_OFF try 1 is answered 1.7 s late, after startup stopped listening;
+    # its Done waits in the port through the Ambit startup.
+    bench = Bench(tmp_path, pulser_faults=PulserFaults(ack_delays={1: 1.7, 3: 1.5}))
+    outcome = bench.run([["A", "R", 100], ["M", 2, 0.1, 0]])
+    assert outcome.reason == "pulser_no_reply", outcome.message
+    assert "DAC,4,100" in outcome.message
+
+
+def test_q11_pulser_silent_mid_run_is_still_told_to_turn_off(tmp_path):
+    bench = Bench(tmp_path, with_pulser=True)
+
+    def silence_pulser(count):
+        if count == 2:
+            bench.pulser.faults.no_reply = True
+
+    outcome = bench.run(
+        [["A", "R", 100], ["M", 2, 0.1, 0], ["A", "B", 100], ["M", 1, 0.1, 0]],
+        on_measurement=silence_pulser,
+    )
+    assert outcome.reason == "pulser_no_reply", outcome.message
+    assert bench.pulser_accepted()[-1] == "LED_OFF,0,"
     assert not bench.pulser.lit(4)
 
 

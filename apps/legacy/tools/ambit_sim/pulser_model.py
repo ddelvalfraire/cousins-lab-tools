@@ -24,6 +24,8 @@ class PulserFaults:
     done_ending: bytes = b"\r\n"
     silent_after_power_s: float = 0.0  # input ignored while starting up
     ack_delay_s: float = 0.002
+    # Command number (1-based, every command run) -> seconds before its Done.
+    ack_delays: dict = dataclasses.field(default_factory=dict)
     no_reply: bool = False
 
 
@@ -69,7 +71,10 @@ class PulserModel:
         accepted = self._apply(parts)
         self.history.append((now, text, accepted))
         if accepted and not self.faults.no_reply:
-            when = now + self.faults.ack_delay_s
+            delay = self.faults.ack_delays.get(
+                len(self.history), self.faults.ack_delay_s
+            )
+            when = now + delay
             bisect.insort(
                 self._out,
                 (when, next(self._sequence), b"Done" + self.faults.done_ending),
