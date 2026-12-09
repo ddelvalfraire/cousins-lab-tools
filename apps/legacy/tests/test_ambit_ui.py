@@ -3,6 +3,7 @@
 import json
 import os
 import statistics
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -249,6 +250,29 @@ def test_q20_declining_keeps_module_2_open(app, tmp_path):
         sim.dialog.stop_and_wait()
         window.deleteLater()
         app.processEvents()
+
+
+def test_q20_dialog_unlocks_when_a_run_stuck_past_the_close_limit_ends(
+    app, bench, monkeypatch
+):
+    release = threading.Event()
+
+    def stuck_run(_port, _protocol, _offset, path, *_args, **_kwargs):
+        assert release.wait(10)
+        return ambit_controller.RunOutcome(
+            "stopped_by_user", "user", f"Stopped. Saved to {path}.", False, {}
+        )
+
+    monkeypatch.setattr(ambit_ui, "run_protocol", stuck_run)
+    sim = bench()
+    sim.start()
+    assert not sim.dialog.stop_and_wait(limit_ms=100)
+    assert not sim.dialog.start_button.isEnabled(), "the stuck run still owns the ports"
+
+    release.set()
+    wait_until(app, sim.dialog.start_button.isEnabled, 5)
+    assert all(widget.isEnabled() for widget in sim.dialog._config_widgets)
+    assert not ambit_ui._unfinished
 
 
 def test_q25_light_test_reports_each_channel(app, bench, tmp_path, no_popups):

@@ -687,7 +687,9 @@ class AmbitDialog(QtWidgets.QDialog):
             _unfinished.remove((thread, worker))
         thread.deleteLater()
         worker.deleteLater()
-        if self.thread is not thread:
+        # After a close timeout let go of a stuck thread, the dialog stays
+        # locked until that thread ends, then returns to idle.
+        if self.thread is not None and self.thread is not thread:
             return
         self.worker = None
         self.thread = None
