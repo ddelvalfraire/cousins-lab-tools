@@ -337,11 +337,11 @@ The offset is the signal the Ambit reads with nothing fluorescent in front of it
 2. A worker runs `OFFSET_PROTOCOL = [["M", 50, 0.1, 0]]`, the notebook's protocol, held in code so it does not depend on the protocol files being shipped. A test keeps it equal to `protocols/signal_offset_protocol.json`. It goes through `run_protocol` with offset 0, so wake, warnings, late and missed replies, stop and close behave exactly as in a run. The pulser is not used (D7).
 3. The readings are saved as a normal file family named `ambit_offset_<YYYYMMDD-HHMMSS>.csv` in the dialog's default folder, with no save dialog.
 4. On `completed` with at least one recorded `S`, the offset is the mean of the recorded `S` values; missed rows are skipped. The field is filled with it to two decimals, and the status line reads, for example, "Offset 815.52 from 50 readings (standard deviation 11.8, range 790 to 842). Saved to ...". Missed readings are counted in the message. The metadata of the offset run gains `offset_result` with the same numbers.
-5. Any other outcome leaves the field unchanged and shows the run's message, as a failed run does.
+5. Any other outcome leaves the field unchanged and shows the run's message, as a failed run does. So does a stop that arrives after the last reading, while the run is ending.
 
 No minimum reading count or maximum spread is enforced: there is no lab data to set one, so the numbers are shown and the researcher judges them.
 
-**Provenance.** The next run's metadata gets `offset_source`: `{"type": "measured", "csv": ..., "readings": n, "std": ...}` after the button, `{"type": "baseline_csv", "csv": ...}` after "Calculate offset from baseline CSV", or `{"type": "entered"}` once the user types in the field.
+**Provenance.** The next run's metadata gets `offset_source`: `{"type": "measured", "csv": ..., "readings": n, "std": ...}` after the button, `{"type": "baseline_csv", "csv": ...}` after "Calculate offset from baseline CSV", or `{"type": "entered"}` once the user types in the field. The offset run itself records `{"type": "none", "reason": "offset measurement"}`, since it runs with offset 0.
 
 ### Ports, files and errors
 

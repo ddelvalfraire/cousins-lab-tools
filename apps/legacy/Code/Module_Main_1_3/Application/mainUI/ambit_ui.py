@@ -149,9 +149,14 @@ class OffsetWorker(QtCore.QObject):
                 clock=self.clock,
                 open_port=self.open_port,
             )
-            if outcome.offset is not None:
+            message = outcome.message
+            # A stop can arrive after the last reading, while the run is ending;
+            # the researcher asked to stop, so the field keeps its value.
+            if outcome.offset is not None and self.stopped.is_set():
+                message = f"Stopped. The offset field was not changed.\n{message}"
+            elif outcome.offset is not None:
                 self.measured.emit(f"{outcome.offset:.2f}", outcome.source)
-            self.result.emit(outcome.message, outcome.is_error)
+            self.result.emit(message, outcome.is_error)
         except Exception as exc:  # noqa: BLE001 - reported to the user instead of killing the thread
             self.result.emit(f"Offset measurement error: {exc}", True)
         finally:
@@ -451,6 +456,8 @@ class AmbitDialog(QtWidgets.QDialog):
         worker = OffsetWorker(port, path, self.open_port, self.clock)
         worker.measurement.connect(self.add_measurement)
         worker.measured.connect(self._apply_measured_offset)
+        # "Update graph only at P steps" would otherwise leave the plot empty.
+        worker.finished.connect(self.refresh_plot)
         worker.result.connect(self.show_result)
         self._run_in_thread(worker)
         self.status.setText(
@@ -458,6 +465,10 @@ class AmbitDialog(QtWidgets.QDialog):
         )
 
     def _apply_measured_offset(self, text, source):
+        # The signal is queued, so a stop can land between its emit and here.
+        worker = self.sender()
+        if worker is not None and worker.stopped.is_set():
+            return
         self.offset.setText(text)
         self.offset_source = source
 

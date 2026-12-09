@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt5 import QtCore, QtTest, QtWidgets
 
-from Code.Module_Main_1_3.Application.mainUI import ambit_ui
+from Code.Module_Main_1_3.Application.mainUI import ambit_controller, ambit_ui
 from Code.Module_Main_1_3.Application.mainUI.ambit_session import MonotonicClock
 from tools.ambit_sim import AmbitFaults, AmbitModel, PulserModel, SimPorts
 from tools.ambit_sim.pulser_model import PulserFaults
@@ -435,3 +435,48 @@ def test_baseline_csv_offset_is_recorded_as_its_source(app, bench, tmp_path):
         "csv": str(baseline),
         "readings": 2,
     }
+
+
+def test_q41_stop_after_the_last_reading_keeps_the_field(app, bench, monkeypatch):
+    # The measurement finishes after the researcher already chose to stop.
+    def finishes_after_the_stop(_port, path, stopped, *_args, **_kwargs):
+        assert stopped.wait(10)
+        return ambit_controller.OffsetOutcome(
+            815.52, f"Offset 815.52. Saved to {path}.", False, {"type": "measured"}
+        )
+
+    monkeypatch.setattr(ambit_ui, "measure_offset", finishes_after_the_stop)
+    sim = bench()
+    sim.dialog.show()
+    sim.dialog.offset.setText("812")
+    measure_offset(sim)
+    with patch.object(ambit_ui.AmbitDialog, "ask_stop", return_value=True):
+        sim.dialog.close()
+    app.processEvents()
+    assert not sim.dialog.is_running()
+    assert sim.dialog.offset.text() == "812"
+    assert sim.dialog.offset_source == {"type": "entered"}
+    assert sim.dialog.status.text().startswith(
+        "Stopped. The offset field was not changed."
+    )
+
+
+def test_q41_offset_queued_before_a_stop_is_not_applied(bench):
+    sim = bench()
+    sim.dialog.offset.setText("812")
+    worker = ambit_ui.OffsetWorker("COM4", "unused.csv")
+    worker.measured.connect(sim.dialog._apply_measured_offset)
+    worker.stopped.set()
+    worker.measured.emit("815.52", {"type": "measured"})
+    assert sim.dialog.offset.text() == "812"
+    assert sim.dialog.offset_source == {"type": "entered"}
+
+
+def test_offset_measurement_is_plotted_with_plot_on_p_checked(app, bench):
+    sim = bench()
+    sim.ambit.sample = "blank"
+    sim.dialog.plot_on_p.setChecked(True)
+    measure_offset(sim)
+    wait_until(app, lambda: not sim.dialog.is_running(), 20)
+    app.processEvents()
+    assert len(sim.dialog.curve.getData()[0]) == 50
