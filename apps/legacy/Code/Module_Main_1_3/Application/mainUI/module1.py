@@ -2140,12 +2140,16 @@ class LabViewModule1(QtWidgets.QMainWindow):
             ["Count", "Time", "m32", "m34", "m36", "m44", "m45", "m46", "m47", "m49"]
         )
 
+        # STOP exports before plotting stops, so copy the data under the lock
+        with self.sharedData.lock:
+            data_snapshot = dict(self.sharedData.dataPoints)
+
         # get list of time and voltage values from data
-        times = list(self.sharedData.dataPoints.keys())
-        voltages = list(self.sharedData.dataPoints.values())
+        times = list(data_snapshot.keys())
+        voltages = list(data_snapshot.values())
 
         # write lines of data to csv file
-        for i in range(len(self.sharedData.dataPoints)):
+        for i in range(len(times)):
             row = [
                 i,
                 times[i] * 1000,
@@ -2441,6 +2445,10 @@ class LabViewModule1(QtWidgets.QMainWindow):
         )
         saveCalsDlg.exec()
 
+        # export all raw data if there is data to load, before clearing it
+        if self.rawDataPlotFrame.folder_path != "":
+            self.exportRawData()
+
         if (
             self.application_state == "Out_Of_Data"
             or self.application_state == "Folder_Selected"
@@ -2453,10 +2461,6 @@ class LabViewModule1(QtWidgets.QMainWindow):
                 self.rawDataPlotFrame.clear()
             except RuntimeError as exception:
                 print(exception)
-
-        # export all raw data if there is data to load
-        if self.rawDataPlotFrame.folder_path != "":
-            self.exportRawData()
 
         self.clearApplication(self.keepCals)
 

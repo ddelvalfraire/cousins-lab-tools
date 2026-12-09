@@ -1546,6 +1546,10 @@ class LabViewModule2(QtWidgets.QMainWindow):
         )
         saveCalsDlg.exec()
 
+        # export all raw data if there is data to load, before clearing it
+        if self.rawDataPlotFrame.folder_path != "":
+            self.exportRawData()
+
         if (
             self.application_state == "Out_Of_Data"
             or self.application_state == "Folder_Selected"
@@ -1557,10 +1561,6 @@ class LabViewModule2(QtWidgets.QMainWindow):
                 self.rawDataPlotFrame.clear()
             except RuntimeError as exception:
                 print(exception)
-
-        # export all raw data if there is data to load
-        if self.rawDataPlotFrame.folder_path != "":
-            self.exportRawData()
 
         self.clearApplication(self.keepCals)
 
