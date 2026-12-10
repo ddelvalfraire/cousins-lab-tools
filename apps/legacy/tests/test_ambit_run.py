@@ -465,6 +465,18 @@ def test_q24_port_in_use_is_explained(tmp_path):
     assert AMBIT_PORT in outcome.message and "in use" in outcome.message
 
 
+def test_q46_listed_port_with_no_device_says_to_replug(tmp_path):
+    gone = serial.SerialException(
+        "could not open port 'COM4': FileNotFoundError(2, 'The system cannot find "
+        "the file specified.', None, 2)"
+    )
+    bench = Bench(tmp_path, ambit_port={"open_errors": [gone]})
+    outcome = bench.run(readings(2))
+    assert (outcome.status, outcome.reason) == ("failed", "port_unavailable")
+    assert "Unplug the Ambit, plug it back in" in outcome.message
+    assert "in use" not in outcome.message
+
+
 def test_q25_pulser_needing_a_blank_line_and_no_line_ending(tmp_path):
     faults = PulserFaults(framing=b"\n\n", done_ending=b"", silent_after_power_s=1.5)
     bench = Bench(tmp_path, pulser_faults=faults)

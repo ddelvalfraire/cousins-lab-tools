@@ -153,12 +153,23 @@ def open_or_explain(open_port, name, role, device):
     try:
         return open_port(name, role)
     except (serial.SerialException, OSError) as exc:
+        if isinstance(exc, FileNotFoundError) or "FileNotFoundError" in str(exc):
+            # Windows still lists the port, but no device answers behind it:
+            # typical after its COM number is changed or it resets.
+            advice = (
+                f"Windows lists {name}, but the {device} is not there. Unplug the "
+                f"{device}, plug it back in, click Refresh ports and choose it again."
+            )
+        else:
+            advice = (
+                "It may be in use by another program, such as the notebook, or not "
+                "accessible. Close other serial tools and try again."
+            )
         raise DeviceError(
             device,
             name,
             "port_unavailable",
-            f"Could not open {name} for the {device}: it may be in use by another program, "
-            f"such as the notebook, or not accessible. Close other serial tools and try again. ({exc})",
+            f"Could not open {name} for the {device}. {advice} ({exc})",
         ) from exc
 
 
