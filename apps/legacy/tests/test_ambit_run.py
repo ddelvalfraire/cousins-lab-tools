@@ -289,6 +289,57 @@ def test_q11_silent_pulser_is_named_with_its_port(tmp_path):
     )
 
 
+class ZeroStream:
+    """Another device on the pulser's port: zero bytes, about 480 a second."""
+
+    def __init__(self):
+        self.sent_until = 0.0
+
+    def feed(self, data, now):
+        pass
+
+    def read_ready(self, now):
+        count = int((now - self.sent_until) * 480)
+        if count <= 0:
+            return b""
+        self.sent_until += count / 480
+        return bytes(count)
+
+    def next_event_time(self):
+        return self.sent_until + 0.01
+
+    def power_on(self, now):
+        pass
+
+
+def test_q44_wrong_device_on_the_pulser_port_gets_a_short_message(tmp_path):
+    bench = Bench(tmp_path)
+    bench.ports.add(PULSER_PORT, ZeroStream(), vid=0x0403, pid=0x6001)
+    outcome = bench.run([["A", "R", 100], ["M", 2, 0.1, 0]], pulser_port=PULSER_PORT)
+    assert outcome.reason == "pulser_no_reply"
+    assert "bytes, all 0x00" in outcome.message, outcome.message
+    assert "\\x00" not in outcome.message
+    assert f"Check that {PULSER_PORT} is the LED pulser" in outcome.message
+    assert len(outcome.message) < 300, outcome.message
+    received = bench.received("pulser")
+    assert len(received) > 1000 and set(received) == {0}, (
+        "the transcript keeps every byte the message leaves out"
+    )
+
+
+@pytest.mark.parametrize(
+    ("data", "shown"),
+    [
+        (b"", "nothing"),
+        (b"Done\r\n", "'Done\\x0d\\x0a'"),
+        (bytes(480), "480 bytes, all 0x00"),
+        (b"ab" * 30, "'" + "ab" * 20 + "' and 20 more bytes"),
+    ],
+)
+def test_q44_received_bytes_are_shown_short_and_escaped_once(data, shown):
+    assert ambit_session._printable(data) == shown
+
+
 def test_q12_replacing_a_run_replaces_its_whole_file_family(tmp_path):
     bench = Bench(tmp_path)
     for key in ("csv", "metadata", "transcript", "notebook"):

@@ -162,9 +162,21 @@ def open_or_explain(open_port, name, role, device):
         ) from exc
 
 
+SHOWN_BYTES = 40
+
+
 def _printable(data):
-    text = "".join(chr(b) if 32 <= b < 127 else f"\\x{b:02x}" for b in data)
-    return repr(text) if text else "nothing"
+    """Bytes for a message: short enough to read. The transcript keeps all of them."""
+    if not data:
+        return "nothing"
+    if len(data) > SHOWN_BYTES and len(set(data)) == 1:
+        return f"{len(data)} bytes, all 0x{data[0]:02x}"
+    text = "".join(
+        chr(b) if 32 <= b < 127 else f"\\x{b:02x}" for b in data[:SHOWN_BYTES]
+    )
+    if len(data) > SHOWN_BYTES:
+        return f"'{text}' and {len(data) - SHOWN_BYTES} more bytes"
+    return f"'{text}'"
 
 
 class _Device:
@@ -675,7 +687,8 @@ class PulserSession(_Device):
             self.port_name,
             "pulser_no_reply",
             f"The LED pulser on {self.port_name} did not confirm `LED_OFF,0` after {PULSER_ATTEMPTS} tries "
-            f"(last received: {_printable(received)}).",
+            f"(last received: {_printable(received)}). Check that {self.port_name} is the LED pulser: "
+            'the port list names it "LED pulser".',
         )
 
     def command(self, text):
