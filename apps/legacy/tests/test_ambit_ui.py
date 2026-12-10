@@ -277,6 +277,28 @@ def test_q45_recognized_ports_ask_nothing(app, bench, questions, no_popups):
     assert asked == []
 
 
+def test_q46_run_records_what_was_on_each_port(app, bench, no_popups):
+    sim = bench()
+    sim.dialog.show()
+    sim.start()
+    wait_until(app, lambda: len(sim.dialog.x_values) >= 2, 15)
+    sim.dialog.stop()
+    wait_until(app, lambda: not sim.dialog.is_running(), 10)
+    devices = sim.metadata()["port_devices"]
+    assert devices["ambit"] == {
+        "port": "COM4",
+        "listed": True,
+        "usb_id": "1A86:55D4",
+        "serial_number": "5A7B0123",
+        "description": "USB-Enhanced-SERIAL CH9102 (COM4)",
+    }
+    assert devices["pulser"]["usb_id"] == "303A:1001"
+
+
+def test_q46_port_identity_of_an_unlisted_port():
+    assert ambit_ui.port_identity("COM9", {}) == {"port": "COM9", "listed": False}
+
+
 def close_with_escape(dialog):
     QtTest.QTest.keyClick(dialog, QtCore.Qt.Key_Escape)
 

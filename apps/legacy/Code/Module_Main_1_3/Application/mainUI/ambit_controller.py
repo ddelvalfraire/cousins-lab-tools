@@ -398,6 +398,7 @@ def run_protocol(
     clock=None,
     open_port=None,
     offset_source=None,
+    port_devices=None,
 ):
     if not math.isfinite(offset):
         raise ValueError("Offset must be a finite number.")
@@ -418,6 +419,8 @@ def run_protocol(
         "offset_source": offset_source or {"type": "entered"},
         "ambit_port": port,
         "pulser_port": pulser_port if uses_pulser else None,
+        # What the computer listed on each port when the run started.
+        "port_devices": port_devices,
         "notebook_csv": notebook_export,
         "plot_on_p": on_plot_step is not None,
         "transcript": os.path.basename(paths["transcript"]),
@@ -569,7 +572,13 @@ class OffsetOutcome:
 
 
 def measure_offset(
-    port, output_path, stopped, on_measurement=None, clock=None, open_port=None
+    port,
+    output_path,
+    stopped,
+    on_measurement=None,
+    clock=None,
+    open_port=None,
+    port_devices=None,
 ):
     """Run the offset protocol on a blank and average the S it recorded.
 
@@ -586,6 +595,7 @@ def measure_offset(
         clock=clock,
         open_port=open_port,
         offset_source={"type": "none", "reason": "offset measurement"},
+        port_devices=port_devices,
     )
     if outcome.status != "completed":
         return OffsetOutcome(

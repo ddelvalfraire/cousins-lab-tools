@@ -96,6 +96,21 @@ def port_warning(port, role, infos):
     )
 
 
+def port_identity(port, infos):
+    """What the computer lists on `port`, for a run's records."""
+    info = infos.get(port)
+    if info is None:
+        return {"port": port, "listed": False}
+    vid, pid = getattr(info, "vid", None), getattr(info, "pid", None)
+    return {
+        "port": port,
+        "listed": True,
+        "usb_id": None if vid is None or pid is None else f"{vid:04X}:{pid:04X}",
+        "serial_number": getattr(info, "serial_number", None),
+        "description": getattr(info, "description", None),
+    }
+
+
 def selected_port(combo):
     # Items carry the device path in their data; text the user typed is a path.
     index = combo.currentIndex()
@@ -125,9 +140,11 @@ class AmbitWorker(QtCore.QObject):
         open_port=None,
         clock=None,
         offset_source=None,
+        port_devices=None,
     ):
         super().__init__()
         self.port = port
+        self.port_devices = port_devices
         self.protocol = protocol
         self.offset_source = offset_source
         self.offset = offset
@@ -156,6 +173,7 @@ class AmbitWorker(QtCore.QObject):
                 clock=self.clock,
                 open_port=self.open_port,
                 offset_source=self.offset_source,
+                port_devices=self.port_devices,
             )
             if outcome.is_error:
                 print(f"Ambit: {outcome.message}", file=sys.stderr)
@@ -174,9 +192,12 @@ class OffsetWorker(QtCore.QObject):
     result = QtCore.pyqtSignal(str, bool)
     finished = QtCore.pyqtSignal()
 
-    def __init__(self, port, output_path, open_port=None, clock=None):
+    def __init__(
+        self, port, output_path, open_port=None, clock=None, port_devices=None
+    ):
         super().__init__()
         self.port = port
+        self.port_devices = port_devices
         self.output_path = output_path
         self.open_port = open_port
         self.clock = clock
@@ -191,6 +212,7 @@ class OffsetWorker(QtCore.QObject):
                 self.measurement.emit,
                 clock=self.clock,
                 open_port=self.open_port,
+                port_devices=self.port_devices,
             )
             message = outcome.message
             # A stop can arrive after the last reading, while the run is ending;
@@ -211,9 +233,12 @@ class LightTestWorker(QtCore.QObject):
     result = QtCore.pyqtSignal(str, bool)
     finished = QtCore.pyqtSignal()
 
-    def __init__(self, pulser_port, transcript_path, open_port=None, clock=None):
+    def __init__(
+        self, pulser_port, transcript_path, open_port=None, clock=None, port_device=None
+    ):
         super().__init__()
         self.pulser_port = pulser_port
+        self.port_device = port_device
         self.transcript_path = transcript_path
         self.open_port = open_port or open_serial
         self.clock = clock or MonotonicClock()
@@ -223,6 +248,8 @@ class LightTestWorker(QtCore.QObject):
         transcript = None
         try:
             transcript = Transcript(self.transcript_path, self.clock)
+            if self.port_device is not None:
+                transcript.event("pulser", "port_device", **self.port_device)
             ok = run_light_test(
                 self.open_port,
                 self.pulser_port,
@@ -438,16 +465,19 @@ class AmbitDialog(QtWidgets.QDialog):
             else:
                 combo.setCurrentIndex(-1)
 
+    def _listed_ports(self):
+        infos = {}
+        for info in self.comports():
+            infos.setdefault(info.device, info)
+        return infos
+
     def _confirm_port(self, port, role):
         """Ask before using a port whose USB ID is not the expected device's.
 
         Each answer holds until the dialog closes, so a device the app does
         not recognize asks once, not before every run.
         """
-        infos = {}
-        for info in self.comports():
-            infos.setdefault(info.device, info)
-        warning = port_warning(port, role, infos)
+        warning = port_warning(port, role, self._listed_ports())
         if warning is None or (role, port) in self.confirmed_ports:
             return True
         answer = QtWidgets.QMessageBox.question(
@@ -566,7 +596,13 @@ class AmbitDialog(QtWidgets.QDialog):
             self._default_folder(), f"ambit_offset_{datetime.now():%Y%m%d-%H%M%S}.csv"
         )
         self._clear_plot()
-        worker = OffsetWorker(port, path, self.open_port, self.clock)
+        worker = OffsetWorker(
+            port,
+            path,
+            self.open_port,
+            self.clock,
+            port_devices={"ambit": port_identity(port, self._listed_ports())},
+        )
         worker.measurement.connect(self.add_measurement)
         worker.measured.connect(self._apply_measured_offset)
         # "Update graph only at P steps" would otherwise leave the plot empty.
@@ -653,6 +689,11 @@ class AmbitDialog(QtWidgets.QDialog):
             self._remember("pulser", pulser_port)
         self.output_path = path
         self._clear_plot()
+        infos = self._listed_ports()
+        port_devices = {
+            "ambit": port_identity(port, infos),
+            "pulser": port_identity(pulser_port, infos) if uses_pulser else None,
+        }
         worker = AmbitWorker(
             port,
             self.protocol,
@@ -664,6 +705,7 @@ class AmbitDialog(QtWidgets.QDialog):
             open_port=self.open_port,
             clock=self.clock,
             offset_source=self.offset_source,
+            port_devices=port_devices,
         )
         worker.measurement.connect(self.add_measurement)
         worker.uncorrected.connect(self.add_uncorrected)
@@ -713,7 +755,13 @@ class AmbitDialog(QtWidgets.QDialog):
         )
         self.light_log.clear()
         self.light_log.setVisible(True)
-        worker = LightTestWorker(pulser_port, transcript, self.open_port, self.clock)
+        worker = LightTestWorker(
+            pulser_port,
+            transcript,
+            self.open_port,
+            self.clock,
+            port_device=port_identity(pulser_port, self._listed_ports()),
+        )
         worker.line.connect(self.light_log.appendPlainText)
         worker.result.connect(self.show_result)
         self._run_in_thread(worker)
