@@ -184,6 +184,99 @@ def test_q13_typed_port_kept_when_nothing_matches(bench):
     assert ambit_ui.selected_port(sim.dialog.ports) == "COM12"
 
 
+AMT = "Intel(R) Active Management Technology - SOL (COM1)"
+
+
+def add_amt_port(sim):
+    """The lab PC's built-in remote-management port: listed, opens, never answers."""
+    sim.ports.add("COM1", PulserModel(PulserFaults(no_reply=True)), description=AMT)
+
+
+def choose(combo, port):
+    combo.setCurrentIndex(combo.findData(port))
+    assert ambit_ui.selected_port(combo) == port
+
+
+def test_q45_a_chosen_port_that_is_another_device_gives_way_to_the_pulser(bench):
+    sim = bench()
+    add_amt_port(sim)
+    sim.dialog.refresh_ports()
+    choose(sim.dialog.pulser_ports, "COM1")
+    sim.dialog.refresh_ports()
+    assert ambit_ui.selected_port(sim.dialog.pulser_ports) == "COM3"
+
+
+@pytest.fixture
+def questions(monkeypatch):
+    asked = []
+
+    def answer_with(reply):
+        def question(parent, title, text, *args):
+            asked.append(text)
+            return reply
+
+        monkeypatch.setattr(QtWidgets.QMessageBox, "question", question)
+        return asked
+
+    return answer_with
+
+
+def test_q45_light_test_on_another_device_asks_and_names_the_pulser(bench, questions):
+    sim = bench()
+    add_amt_port(sim)
+    sim.dialog.refresh_ports()
+    choose(sim.dialog.pulser_ports, "COM1")
+    asked = questions(QtWidgets.QMessageBox.No)
+    sim.dialog.light_test_button.click()
+    expected = (
+        f'COM1 is "{AMT}", not the LED pulser. '
+        'Choose "LED pulser (SER P-01) - COM3" instead.\n\nUse COM1 anyway?'
+    )
+    assert asked == [expected]
+    assert not sim.dialog.is_running()
+    assert sim.ports.opened == [], "No must not open any port"
+
+
+def test_q45_run_with_no_pulser_connected_says_so(app, bench, questions, tmp_path):
+    sim = bench()
+    del sim.ports.devices["COM3"]
+    add_amt_port(sim)
+    sim.dialog.refresh_ports()
+    choose(sim.dialog.pulser_ports, "COM1")
+    asked = questions(QtWidgets.QMessageBox.No)
+    sim.dialog.set_protocol(RUN, "test protocol")
+    sim.dialog.offset.setText("800")
+    with patch.object(QtWidgets.QFileDialog, "getSaveFileName") as save:
+        sim.dialog.start()
+    assert len(asked) == 1 and "No LED pulser is connected" in asked[0]
+    assert "Check its USB cable, then click Refresh ports." in asked[0]
+    assert not save.called and not sim.dialog.is_running()
+    assert sim.ports.opened == [] and not list(tmp_path.iterdir())
+
+
+def test_q45_yes_is_asked_once_per_port(app, bench, questions, no_popups):
+    sim = bench()
+    add_amt_port(sim)
+    sim.dialog.refresh_ports()
+    choose(sim.dialog.pulser_ports, "COM1")
+    asked = questions(QtWidgets.QMessageBox.Yes)
+    for _ in range(2):
+        sim.dialog.light_test_button.click()
+        assert sim.dialog.is_running()
+        wait_until(app, lambda: not sim.dialog.is_running(), 30)
+    assert len(asked) == 1
+    assert [name for _, name, _ in sim.ports.opened].count("COM1") >= 2
+
+
+def test_q45_recognized_ports_ask_nothing(app, bench, questions, no_popups):
+    sim = bench()
+    asked = questions(QtWidgets.QMessageBox.No)
+    sim.dialog.light_test_button.click()
+    wait_until(app, lambda: not sim.dialog.is_running(), 20)
+    sim.start()
+    assert asked == []
+
+
 def close_with_escape(dialog):
     QtTest.QTest.keyClick(dialog, QtCore.Qt.Key_Escape)
 

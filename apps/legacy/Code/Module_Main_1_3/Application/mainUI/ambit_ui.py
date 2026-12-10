@@ -26,6 +26,7 @@ from Code.Module_Main_1_3.Application.mainUI.ambit_session import (
 
 AMBIT_USB_ID = (0x1A86, 0x55D4)  # CH9102F on the Ambit
 PULSER_USB_ID = (0x303A, 0x1001)  # ESP32-S3 native USB on the LED pulser
+ROLE_NAMES = {"ambit": "Ambit", "pulser": "LED pulser"}
 CLOSE_LIMIT_MS = 5000
 # Longer than any run's cleanup: each device exchange has a short timeout,
 # but closing a USB serial port can take several seconds on Windows.
@@ -69,6 +70,29 @@ def port_label(info):
         return info.device
     return (
         description if info.device in description else f"{description} - {info.device}"
+    )
+
+
+def port_warning(port, role, infos):
+    """Why `port` may not be the `role` device, or None when its USB ID says it is.
+
+    `infos` maps each listed device path to its port info.
+    """
+    info = infos.get(port)
+    if info is not None and port_role(info) == role:
+        return None
+    name = ROLE_NAMES[role]
+    if info is None:
+        found = f"{port} is not in the port list."
+    else:
+        found = f'{port} is "{port_label(info)}", not the {name}.'
+    matches = [i for i in infos.values() if port_role(i) == role]
+    if matches:
+        choices = " or ".join(f'"{port_label(i)}"' for i in matches)
+        return f"{found} Choose {choices} instead."
+    return (
+        f'{found} No {name} is connected: the port list names it "{name}" once '
+        "the computer sees it. Check its USB cable, then click Refresh ports."
     )
 
 
@@ -239,6 +263,7 @@ class AmbitDialog(QtWidgets.QDialog):
         self.thread = None
         self.output_path = None
         self.remembered_serials = {}  # role -> USB serial number of the last port used
+        self.confirmed_ports = set()  # (role, port) the user chose to use anyway
         self.offset_source = {"type": "entered"}  # recorded in the next run's metadata
         self.x_values = []
         self.y_values = []
@@ -372,7 +397,8 @@ class AmbitDialog(QtWidgets.QDialog):
         # List each device once, labeled with its role and USB serial number.
         # Preselect, in order: the current choice if still listed, the device last used (found
         # by serial number, so a renumbered COM port still matches), or the
-        # only device with the expected USB ID.
+        # only device with the expected USB ID. A current choice that is some
+        # other device gives way to one of the last two.
         infos = {}
         for info in self.comports():
             infos.setdefault(info.device, info)
@@ -392,6 +418,12 @@ class AmbitDialog(QtWidgets.QDialog):
             matches = [path for path, info in infos.items() if port_role(info) == role]
             # A typed port that is not listed is kept only when nothing else fits.
             listed = current if current in infos else None
+            if (
+                listed
+                and port_role(infos[listed]) != role
+                and (remembered or len(matches) == 1)
+            ):
+                listed = None
             choice = (
                 listed
                 or remembered
@@ -405,6 +437,30 @@ class AmbitDialog(QtWidgets.QDialog):
                 combo.setEditText(choice)
             else:
                 combo.setCurrentIndex(-1)
+
+    def _confirm_port(self, port, role):
+        """Ask before using a port whose USB ID is not the expected device's.
+
+        Each answer holds until the dialog closes, so a device the app does
+        not recognize asks once, not before every run.
+        """
+        infos = {}
+        for info in self.comports():
+            infos.setdefault(info.device, info)
+        warning = port_warning(port, role, infos)
+        if warning is None or (role, port) in self.confirmed_ports:
+            return True
+        answer = QtWidgets.QMessageBox.question(
+            self,
+            f"Not the {ROLE_NAMES[role]}?",
+            f"{warning}\n\nUse {port} anyway?",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No,
+        )
+        if answer != QtWidgets.QMessageBox.Yes:
+            return False
+        self.confirmed_ports.add((role, port))
+        return True
 
     def _remember(self, role, path):
         for info in self.comports():
@@ -501,6 +557,8 @@ class AmbitDialog(QtWidgets.QDialog):
         if not port:
             QtWidgets.QMessageBox.warning(self, "Ambit", "Select the Ambit port first.")
             return
+        if not self._confirm_port(port, "ambit"):
+            return
         if not self.ask_for_blank():
             return
         self._remember("ambit", port)
@@ -565,6 +623,11 @@ class AmbitDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(
                 self, "Ambit", "The signal offset must be finite."
             )
+            return
+        if not self._confirm_port(port, "ambit"):
+            return
+        uses_pulser = any(step[0] == "A" for step in self.protocol)
+        if uses_pulser and not self._confirm_port(pulser_port, "pulser"):
             return
         default = os.path.join(
             self._default_folder(), f"ambit_{datetime.now():%Y%m%d-%H%M%S}.csv"
@@ -640,6 +703,8 @@ class AmbitDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(
                 self, "Ambit", "Select the external pulser port first."
             )
+            return
+        if not self._confirm_port(pulser_port, "pulser"):
             return
         self._remember("pulser", pulser_port)
         transcript = os.path.join(
